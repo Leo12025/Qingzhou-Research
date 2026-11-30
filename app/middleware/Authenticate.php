@@ -1,0 +1,51 @@
+<?php
+
+declare(strict_types=1);
+
+namespace app\middleware;
+
+use app\exception\ApiException;
+use app\service\AccessService;
+use app\service\JwtService;
+use Closure;
+use think\Request;
+
+class Authenticate
+{
+    public function handle(Request $request, Closure $next)
+    {
+        $authorization = trim((string) $request->header('Authorization', ''));
+        if (!str_starts_with($authorization, 'Bearer ')) {
+            throw ApiException::authRequired();
+        }
+
+        $token = trim(substr($authorization, 7));
+        $secret = (string) env('JWT_SECRET', 'change-me');
+        $algorithm = (string) env('JWT_ALG', 'HS256');
+        $claims = JwtService::parse($token, $secret, $algorithm);
+
+        $userId = (int) ($claims['sub'] ?? 0);
+        $teamId = (int) ($claims['team_id'] ?? 0);
+        if ($userId <= 0) {
+            throw ApiException::authRequired();
+        }
+
+        $requestedTeamId = (int) $request->header('X-Team-Id', '');
+        if ($requestedTeamId > 0 && $requestedTeamId !== $teamId) {
+            if (!AccessService::teamRoleAtLeast($userId, $requestedTeamId, 'viewer')) {
+                throw ApiException::authForbidden();
+            }
+            $teamId = $requestedTeamId;
+        }
+
+        if ($teamId <= 0 || !AccessService::teamRoleAtLeast($userId, $teamId, 'viewer')) {
+            throw ApiException::authForbidden();
+        }
+
+        $request->api_user_id = $userId;
+        $request->api_team_id = $teamId;
+        $request->api_claims = $claims;
+
+        return $next($request);
+    }
+}

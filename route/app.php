@@ -15,3 +15,12 @@ Route::get('think', function () {
 });
 
 Route::get('hello/:name', 'index/hello');
+
+Route::get('api/v1/ping', 'api.v1.Ping/index');
+
+Route::group('api/v1', function () {
+    Route::get('auth/me', 'api.v1.Auth/me');
+})->middleware([
+    \app\middleware\Authenticate::class,
+    \app\middleware\Idempotency::class,
+]);
