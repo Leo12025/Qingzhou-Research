@@ -64,6 +64,7 @@ Route::group('api/v1', function () {
 
     Route::get('surveys/:id/logic/validate', 'api.v1.LogicValidation/check');
     Route::post('surveys/:id/logic/validate', 'api.v1.LogicValidation/check');
+    Route::post('surveys/:id/answers/validate', 'api.v1.LogicValidation/answers');
     Route::post('surveys/:id/save-as-template', 'api.v1.Template/saveAsTemplate');
 
     Route::get('approvals', 'api.v1.Approval/index');
@@ -95,6 +96,8 @@ Route::group('api/v1', function () {
 Route::group('api/s', function () {
     Route::get('links/:hash', 'api.s.Link/show');
     Route::post('links/:hash/sessions', 'api.s.Link/createSession');
+    Route::post('sessions/:token/uploads/sign', 'api.s.Session/uploadSign');
+    Route::post('sessions/:token/uploads/callback', 'api.s.Session/uploadCallback');
     Route::get('sessions/:token/attachments/:id/signed-url', 'api.s.Session/attachmentSignedUrl');
     Route::get('sessions/:token/questions', 'api.s.Session/questions');
     Route::get('sessions/:token/answers', 'api.s.Session/answers');

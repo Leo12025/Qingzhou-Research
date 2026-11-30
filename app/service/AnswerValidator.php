@@ -12,7 +12,23 @@ final class AnswerValidator
         array $snapshot,
         array $answers,
         bool $partial = false,
-        array $hiddenCodes = []
+        array $hiddenCodes = [],
+        array $context = []
+    ): array {
+        $result = self::check($snapshot, $answers, $partial, $hiddenCodes, $context);
+        if ($result['errors'] !== []) {
+            throw ApiException::validation('答案校验失败', $result['errors']);
+        }
+
+        return $result['validated'];
+    }
+
+    public static function check(
+        array $snapshot,
+        array $answers,
+        bool $partial = false,
+        array $hiddenCodes = [],
+        array $context = []
     ): array {
         $questions = self::questionMap($snapshot);
         $hidden = [];
@@ -60,6 +76,14 @@ final class AnswerValidator
             }
             $answerText = isset($answer['answer_text']) ? (string) $answer['answer_text'] : null;
 
+            $prepared = self::prepareRichAnswer($question, $answerJson, $answerText, $context);
+            $answerJson = $prepared['answer_json'];
+            $answerText = $prepared['answer_text'];
+            if ($prepared['error'] !== null) {
+                $errors[$code][] = $prepared['error'];
+                continue;
+            }
+
             $typeError = self::checkType($question, $answerJson, $answerText);
             if ($typeError !== null) {
                 $errors[$code][] = $typeError;
@@ -68,7 +92,14 @@ final class AnswerValidator
 
             $value = self::valueOf($question['type'], $answerJson, $answerText);
             if (!$partial && !empty($question['required']) && self::isEmpty($value)) {
-                $errors[$code][] = '本题为必答';
+                $errors[$code][] = self::ruleMessage($question, 'required', '本题为必答');
+                continue;
+            }
+
+            foreach (self::checkRules($question, $value, $answerJson, $answerText) as $ruleError) {
+                $errors[$code][] = $ruleError;
+            }
+            if (isset($errors[$code])) {
                 continue;
             }
 
@@ -78,6 +109,7 @@ final class AnswerValidator
                 'question_type' => $question['type'],
                 'answer_json' => $answerJson,
                 'answer_text' => $answerText ?? self::textValue($answerJson),
+                'sensitive' => self::isSensitiveQuestion($question),
             ];
         }
 
@@ -88,16 +120,12 @@ final class AnswerValidator
                     continue;
                 }
                 if (!isset($seen[$code])) {
-                    $errors[$code][] = '本题为必答';
+                    $errors[$code][] = self::ruleMessage($question, 'required', '本题为必答');
                 }
             }
         }
 
-        if ($errors !== []) {
-            throw ApiException::validation('答案校验失败', $errors);
-        }
-
-        return $validated;
+        return ['errors' => $errors, 'validated' => $validated];
     }
 
     public static function questionMap(array $snapshot): array
@@ -119,6 +147,160 @@ final class AnswerValidator
         }
 
         return $map;
+    }
+
+    /**
+     * @return array{answer_json: array, answer_text: ?string, error: ?string}
+     */
+    private static function prepareRichAnswer(
+        array $question,
+        array $json,
+        ?string $text,
+        array $context
+    ): array {
+        if (($question['type'] ?? '') !== 'rich_text') {
+            return ['answer_json' => $json, 'answer_text' => $text, 'error' => null];
+        }
+
+        $raw = $json['text'] ?? $json['html'] ?? $text ?? '';
+        $html = HtmlSanitizer::cleanAnswer(is_string($raw) ? $raw : (string) $raw);
+        $ids = AttachmentService::attachmentIdsFromHtml($html);
+        if (count($ids) > AttachmentService::MAX_ANSWER_FILES) {
+            return [
+                'answer_json' => $json,
+                'answer_text' => $text,
+                'error' => '每道题最多只能引用 5 个附件',
+            ];
+        }
+
+        $teamId = (int) ($context['team_id'] ?? 0);
+        $sessionId = (int) ($context['session_id'] ?? 0);
+        if ($teamId > 0 && $sessionId > 0) {
+            $allowed = AttachmentService::answerAttachmentMap($sessionId, $teamId);
+            $questionId = (int) ($question['db_id'] ?? 0);
+            foreach ($ids as $id) {
+                if (!isset($allowed[$id]) || $allowed[$id] !== $questionId) {
+                    return [
+                        'answer_json' => $json,
+                        'answer_text' => $text,
+                        'error' => '附件 ' . $id . ' 不属于当前答题会话或题目',
+                    ];
+                }
+            }
+        }
+
+        $plain = trim(html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+        if ($plain === '' && $ids === []) {
+            $html = '';
+        }
+        $json['text'] = $html;
+        unset($json['html']);
+
+        return ['answer_json' => $json, 'answer_text' => $plain, 'error' => null];
+    }
+
+    private static function isSensitiveQuestion(array $question): bool
+    {
+        return !empty($question['settings']['sensitive'])
+            || CryptoService::isSensitive((string) ($question['type'] ?? ''));
+    }
+
+    private static function ruleMessage(array $question, string $type, string $fallback): string
+    {
+        $rules = $question['settings']['validation_rules'] ?? [];
+        if (!is_array($rules)) {
+            return $fallback;
+        }
+        foreach ($rules as $rule) {
+            if (!is_array($rule) || ($rule['type'] ?? '') !== $type) {
+                continue;
+            }
+            $message = trim((string) ($rule['message'] ?? ''));
+            return $message === '' ? $fallback : $message;
+        }
+
+        return $fallback;
+    }
+
+    private static function checkRules(
+        array $question,
+        mixed $value,
+        array $json,
+        ?string $text
+    ): array {
+        $rules = $question['settings']['validation_rules'] ?? [];
+        if (!is_array($rules) || self::isEmpty($value)) {
+            return [];
+        }
+
+        $errors = [];
+        $plain = strip_tags((string) ($text ?? self::textValue($json) ?? ''));
+        foreach ($rules as $rule) {
+            if (!is_array($rule)) {
+                continue;
+            }
+            $type = (string) ($rule['type'] ?? '');
+            if ($type === 'required') {
+                continue;
+            }
+            $ruleValue = $rule['value'] ?? null;
+            $message = trim((string) ($rule['message'] ?? ''));
+            $failed = false;
+
+            if ($type === 'min' && is_numeric($value)) {
+                $failed = (float) $value < (float) $ruleValue;
+            } elseif ($type === 'max' && is_numeric($value)) {
+                $failed = (float) $value > (float) $ruleValue;
+            } elseif ($type === 'min_length') {
+                $failed = self::textLength($plain) < (int) $ruleValue;
+            } elseif ($type === 'max_length') {
+                $failed = self::textLength($plain) > (int) $ruleValue;
+            } elseif ($type === 'pattern') {
+                $failed = self::patternMatches((string) $ruleValue, $plain) === false;
+            } elseif (in_array($type, ['date_after', 'date_before'], true)) {
+                $timestamp = self::answerTimestamp($question['type'] ?? '', $json, $plain);
+                $limit = is_string($ruleValue) ? strtotime($ruleValue) : false;
+                if ($timestamp !== null && $limit !== false) {
+                    $failed = $type === 'date_after' ? $timestamp < $limit : $timestamp > $limit;
+                }
+            }
+
+            if ($failed && !in_array($message, $errors, true)) {
+                $errors[] = $message === '' ? '答案不符合校验规则' : $message;
+            }
+        }
+
+        return $errors;
+    }
+
+    private static function textLength(string $value): int
+    {
+        return function_exists('mb_strlen') ? mb_strlen($value, 'UTF-8') : strlen($value);
+    }
+
+    private static function patternMatches(string $pattern, string $value): bool
+    {
+        $delimiter = '~';
+        $normalized = $delimiter . str_replace($delimiter, '\\' . $delimiter, $pattern) . $delimiter . 'u';
+        $result = @preg_match($normalized, $value);
+
+        return $result !== false && $result === 1;
+    }
+
+    private static function answerTimestamp(string $type, array $json, string $plain): ?int
+    {
+        $value = '';
+        if (($type === 'date' || $type === 'datetime') && isset($json[$type])) {
+            $value = (string) $json[$type];
+        } elseif ($type === 'date' || $type === 'datetime') {
+            $value = $plain;
+        }
+        if ($value === '') {
+            return null;
+        }
+        $timestamp = strtotime($value);
+
+        return $timestamp === false ? null : $timestamp;
     }
 
     private static function checkType(array $question, array $json, ?string $text): ?string
@@ -181,18 +363,7 @@ final class AnswerValidator
             case 'rating':
             case 'slider':
             case 'calculation':
-                if (!isset($json['value']) || !is_numeric($json['value'])) {
-                    return '请输入有效数字';
-                }
-                $value = (float) $json['value'];
-                $settings = $question['settings'] ?? [];
-                if (isset($settings['min']) && $value < (float) $settings['min']) {
-                    return '数值小于最小值';
-                }
-                if (isset($settings['max']) && $value > (float) $settings['max']) {
-                    return '数值大于最大值';
-                }
-                return null;
+                return isset($json['value']) && is_numeric($json['value']) ? null : '请输入有效数字';
 
             case 'date':
                 $value = (string) ($json['date'] ?? $text ?? '');

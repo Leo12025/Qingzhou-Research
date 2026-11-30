@@ -11,6 +11,7 @@ use think\file\UploadedFile;
 final class AttachmentService
 {
     public const MAX_SIZE = 10485760;
+    public const MAX_ANSWER_FILES = 5;
     public const TOKEN_TTL = 600;
     public const SIGNED_URL_TTL = 3600;
 
@@ -43,64 +44,152 @@ final class AttachmentService
 
     public static function sign(array $payload, int $teamId): array
     {
-        if ($teamId <= 0) {
-            throw ApiException::authForbidden();
-        }
+        return self::issueSign($payload, $teamId, self::ALLOWED_OWNER_TYPES, []);
+    }
 
-        $ownerType = strtolower(trim((string) ($payload['owner_type'] ?? '')));
-        if (!in_array($ownerType, self::ALLOWED_OWNER_TYPES, true)) {
-            throw ApiException::validation('owner_type 不合法', [
-                'owner_type' => ['仅支持 question/option/survey/success_page'],
+    /**
+     * 答题端图片上传凭证：凭证绑定答题会话与题目，回调只能写回该会话。
+     */
+    public static function signForAnswer(
+        array $payload,
+        int $teamId,
+        string $sessionToken,
+        int $sessionId,
+        int $questionId,
+        string $questionCode
+    ): array {
+        self::assertAnswerImageMime((string) ($payload['mime_type'] ?? ''));
+        self::assertAnswerAttachmentSlots($sessionId, $questionId);
+
+        $body = $payload;
+        $body['owner_type'] = 'answer';
+        $body['owner_id'] = $sessionId;
+        $result = self::issueSign($body, $teamId, ['answer'], [
+            'owner_type' => 'answer',
+            'owner_id' => $sessionId,
+            'session_id' => $sessionId,
+            'question_id' => $questionId,
+            'question_code' => strtoupper(trim($questionCode)),
+        ]);
+        $result['upload_url'] = '/api/s/sessions/' . rawurlencode($sessionToken) . '/uploads/callback';
+
+        return $result;
+    }
+
+    /**
+     * 答题端图片回调：在通用校验之外复核会话与题目归属，并写入引用绑定。
+     */
+    public static function callbackForAnswer(
+        array $payload,
+        UploadedFile $file,
+        int $teamId,
+        int $sessionId,
+        int $questionId,
+        string $questionCode
+    ): array {
+        $claims = self::decodePayloadToken((string) ($payload['token'] ?? ''));
+        if (
+            $claims === null
+            || ($claims['owner_type'] ?? '') !== 'answer'
+            || (int) ($claims['owner_id'] ?? 0) !== $sessionId
+            || (int) ($claims['session_id'] ?? 0) !== $sessionId
+            || (int) ($claims['question_id'] ?? 0) !== $questionId
+            || (string) ($claims['question_code'] ?? '') !== strtoupper(trim($questionCode))
+            || (int) ($claims['team_id'] ?? 0) !== $teamId
+        ) {
+            throw ApiException::validation('上传凭证与当前答题会话不匹配', [
+                'token' => ['请重新申请上传凭证'],
             ]);
         }
 
-        $ownerId = isset($payload['owner_id']) ? (int) $payload['owner_id'] : 0;
-        if ($ownerId > 0) {
-            self::assertOwner($ownerType, $ownerId, $teamId);
-        }
-
-        $originalName = self::safeFileName((string) ($payload['original_name'] ?? ''));
-        if ($originalName === '') {
-            throw ApiException::validation('original_name 不能为空', [
-                'original_name' => ['请提供文件名'],
-            ]);
-        }
-
-        $mimeType = self::normalizeMime(strtolower(trim((string) ($payload['mime_type'] ?? ''))));
-        if (!isset(self::EXTENSION_BY_MIME[$mimeType])) {
-            throw ApiException::validation('文件类型不受支持', [
-                'mime_type' => ['仅支持图片、PDF 与常见 Office 文档'],
-            ]);
-        }
-
-        $size = (int) ($payload['size'] ?? 0);
-        if ($size <= 0 || $size > self::MAX_SIZE) {
-            throw ApiException::validation('文件大小不合法', [
-                'size' => ['文件大小必须在 1 字节到 10MB 之间'],
-            ]);
-        }
-
-        $key = sprintf(
-            'team/%d/%s/%s.%s',
-            $teamId,
-            date('Ymd'),
-            bin2hex(random_bytes(12)),
-            self::EXTENSION_BY_MIME[$mimeType]
-        );
-        $expire = time() + self::TOKEN_TTL;
-        $token = self::encodePayloadToken([
-            'key' => $key,
-            'expire' => $expire,
-            'size' => $size,
-            'team_id' => $teamId,
+        self::assertAnswerAttachmentSlots($sessionId, $questionId);
+        $result = self::callback($payload, $file, $teamId);
+        Db::table('attachment_links')->insert([
+            'owner_type' => 'answer',
+            'owner_id' => $sessionId,
+            'attachment_id' => (int) $result['id'],
+            'position' => $questionId,
+            'created_at' => date('Y-m-d H:i:s'),
         ]);
 
-        return [
-            'upload_url' => '/api/v1/uploads/callback',
-            'key' => $key,
-            'token' => $token,
-            'expires_in' => self::TOKEN_TTL,
-        ];
+        return $result;
+    }
+
+    /**
+     * 保存答案后重建答题附件引用；被移除的引用会释放附件文件。
+     *
+     * @param array<int, array<int, int>> $keepByQuestion
+     */
+    public static function syncAnswerLinks(int $sessionId, int $teamId, array $keepByQuestion): void
+    {
+        $keep = [];
+        foreach ($keepByQuestion as $questionId => $ids) {
+            if (!is_array($ids)) {
+                continue;
+            }
+            foreach ($ids as $id) {
+                $attachmentId = (int) $id;
+                if ($attachmentId > 0) {
+                    $keep[$attachmentId] = (int) $questionId;
+                }
+            }
+        }
+
+        $links = Db::table('attachment_links')
+            ->where('owner_type', 'answer')
+            ->where('owner_id', $sessionId)
+            ->select()
+            ->toArray();
+        foreach ($links as $link) {
+            $row = is_array($link) ? $link : $link->toArray();
+            $attachmentId = (int) ($row['attachment_id'] ?? 0);
+            if (!isset($keep[$attachmentId])) {
+                Db::table('attachment_links')->where('id', (int) $row['id'])->delete();
+                self::cleanupAttachmentIfOrphan($attachmentId, $teamId);
+                continue;
+            }
+            if ((int) ($row['position'] ?? 0) !== $keep[$attachmentId]) {
+                Db::table('attachment_links')->where('id', (int) $row['id'])->update([
+                    'position' => $keep[$attachmentId],
+                ]);
+            }
+            unset($keep[$attachmentId]);
+        }
+
+        $now = date('Y-m-d H:i:s');
+        foreach ($keep as $attachmentId => $questionId) {
+            Db::table('attachment_links')->insert([
+                'owner_type' => 'answer',
+                'owner_id' => $sessionId,
+                'attachment_id' => $attachmentId,
+                'position' => $questionId,
+                'created_at' => $now,
+            ]);
+        }
+    }
+
+    /**
+     * @return array<int, int> attachment_id => question_id
+     */
+    public static function answerAttachmentMap(int $sessionId, int $teamId): array
+    {
+        $rows = Db::table('attachment_links')
+            ->join('attachments', 'attachments.id=attachment_links.attachment_id')
+            ->where('attachment_links.owner_type', 'answer')
+            ->where('attachment_links.owner_id', $sessionId)
+            ->where('attachments.owner_type', 'team')
+            ->where('attachments.owner_id', $teamId)
+            ->field('attachment_links.attachment_id, attachment_links.position')
+            ->select()
+            ->toArray();
+
+        $map = [];
+        foreach ($rows as $row) {
+            $item = is_array($row) ? $row : $row->toArray();
+            $map[(int) $item['attachment_id']] = (int) $item['position'];
+        }
+
+        return $map;
     }
 
     public static function callback(array $payload, UploadedFile $file, int $teamId): array
@@ -447,6 +536,126 @@ final class AttachmentService
             'attachment_ids' => $ids,
             'position' => $position,
         ];
+    }
+
+    /**
+     * @param array<int, string> $allowedOwnerTypes
+     * @param array<string, mixed> $claims
+     */
+    private static function issueSign(
+        array $payload,
+        int $teamId,
+        array $allowedOwnerTypes,
+        array $claims
+    ): array {
+        if ($teamId <= 0) {
+            throw ApiException::authForbidden();
+        }
+
+        $ownerType = strtolower(trim((string) ($payload['owner_type'] ?? '')));
+        if (!in_array($ownerType, $allowedOwnerTypes, true)) {
+            throw ApiException::validation('owner_type 不合法', [
+                'owner_type' => ['附件归属类型不受支持'],
+            ]);
+        }
+
+        $ownerId = isset($payload['owner_id']) ? (int) $payload['owner_id'] : 0;
+        if ($ownerId > 0 && $ownerType !== 'answer') {
+            self::assertOwner($ownerType, $ownerId, $teamId);
+        }
+
+        $originalName = self::safeFileName((string) ($payload['original_name'] ?? ''));
+        if ($originalName === '') {
+            throw ApiException::validation('original_name 不能为空', [
+                'original_name' => ['请提供文件名'],
+            ]);
+        }
+
+        $mimeType = self::normalizeMime(strtolower(trim((string) ($payload['mime_type'] ?? ''))));
+        if (!isset(self::EXTENSION_BY_MIME[$mimeType])) {
+            throw ApiException::validation('文件类型不受支持', [
+                'mime_type' => ['仅支持图片、PDF 与常见 Office 文档'],
+            ]);
+        }
+
+        $size = (int) ($payload['size'] ?? 0);
+        if ($size <= 0 || $size > self::MAX_SIZE) {
+            throw ApiException::validation('文件大小不合法', [
+                'size' => ['文件大小必须在 1 字节到 10MB 之间'],
+            ]);
+        }
+
+        $key = sprintf(
+            'team/%d/%s/%s.%s',
+            $teamId,
+            date('Ymd'),
+            bin2hex(random_bytes(12)),
+            self::EXTENSION_BY_MIME[$mimeType]
+        );
+        $expire = time() + self::TOKEN_TTL;
+        $tokenPayload = array_merge([
+            'key' => $key,
+            'expire' => $expire,
+            'size' => $size,
+            'team_id' => $teamId,
+        ], $claims);
+        $token = self::encodePayloadToken($tokenPayload);
+
+        return [
+            'upload_url' => '/api/v1/uploads/callback',
+            'key' => $key,
+            'token' => $token,
+            'expires_in' => self::TOKEN_TTL,
+        ];
+    }
+
+    private static function assertAnswerImageMime(string $mime): void
+    {
+        $mime = self::normalizeMime(strtolower(trim($mime)));
+        if (!str_starts_with($mime, 'image/') || !isset(self::EXTENSION_BY_MIME[$mime])) {
+            throw ApiException::validation('答题图片格式不受支持', [
+                'mime_type' => ['仅支持 PNG、JPG、GIF、WebP 图片'],
+            ]);
+        }
+    }
+
+    private static function assertAnswerAttachmentSlots(int $sessionId, int $questionId): void
+    {
+        $count = Db::table('attachment_links')
+            ->where('owner_type', 'answer')
+            ->where('owner_id', $sessionId)
+            ->where('position', $questionId)
+            ->count();
+        if ($count >= self::MAX_ANSWER_FILES) {
+            throw ApiException::validation('附件数量超过限制', [
+                'file' => ['每道题最多上传 5 个附件'],
+            ]);
+        }
+    }
+
+    private static function cleanupAttachmentIfOrphan(int $attachmentId, int $teamId): void
+    {
+        if ($attachmentId <= 0) {
+            return;
+        }
+        $referenced = Db::table('attachment_links')->where('attachment_id', $attachmentId)->count();
+        if ($referenced > 0) {
+            return;
+        }
+        $row = Db::table('attachments')
+            ->where('id', $attachmentId)
+            ->where('owner_type', 'team')
+            ->where('owner_id', $teamId)
+            ->find();
+        if ($row === null) {
+            return;
+        }
+        $attachment = is_array($row) ? $row : $row->toArray();
+        $path = self::resolvePath((string) $attachment['path'], $teamId);
+        Db::table('attachments')->where('id', $attachmentId)->delete();
+        if (is_file($path)) {
+            @unlink($path);
+        }
     }
 
     private static function assertOwner(string $ownerType, int $ownerId, int $teamId): void

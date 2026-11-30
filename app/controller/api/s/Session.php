@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace app\controller\api\s;
 
 use app\controller\ApiController;
+use app\exception\ApiException;
 use app\service\AnswerService;
+use think\file\UploadedFile;
 use think\Response;
 
 class Session extends ApiController
@@ -13,6 +15,21 @@ class Session extends ApiController
     public function attachmentSignedUrl(string $token, int $id): Response
     {
         return $this->success(AnswerService::attachmentSignedUrl($token, $id));
+    }
+
+    public function uploadSign(string $token): Response
+    {
+        return $this->success(AnswerService::uploadSign($token, $this->request->param()));
+    }
+
+    public function uploadCallback(string $token): Response
+    {
+        $file = $this->request->file('file');
+        if (!$file instanceof UploadedFile) {
+            throw ApiException::validation('缺少上传文件', ['file' => ['请上传文件']]);
+        }
+
+        return $this->success(AnswerService::uploadCallback($token, $this->request->param(), $file));
     }
 
     public function questions(string $token): Response

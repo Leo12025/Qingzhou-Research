@@ -6,6 +6,7 @@ namespace app\service;
 
 use app\exception\ApiException;
 use think\facade\Db;
+use think\file\UploadedFile;
 use Throwable;
 
 final class AnswerService
@@ -97,14 +98,80 @@ final class AnswerService
     public static function attachmentSignedUrl(string $token, int $attachmentId): array
     {
         $session = self::requireSession($token, true);
+        $teamId = (int) ($session['team_id'] ?? 0);
         $snapshot = self::snapshot((int) $session['survey_id'], (int) $session['version_id']);
         $allowedIds = [];
         self::collectAttachmentIds($snapshot, $allowedIds);
+        foreach (AttachmentService::answerAttachmentMap((int) $session['id'], $teamId) as $id => $questionId) {
+            $allowedIds[$id] = true;
+        }
         if (!isset($allowedIds[$attachmentId])) {
             throw ApiException::authForbidden();
         }
 
+        $attachment = Db::table('attachments')
+            ->where('id', $attachmentId)
+            ->where('owner_type', 'team')
+            ->where('owner_id', $teamId)
+            ->find();
+        if ($attachment === null) {
+            throw ApiException::authForbidden();
+        }
+
         return AttachmentService::signedUrlForAttachment($attachmentId);
+    }
+
+    public static function uploadSign(string $token, array $payload): array
+    {
+        $session = self::requireSession($token);
+        $question = self::answerAttachmentQuestion($session, (string) ($payload['question_code'] ?? ''));
+        $code = strtoupper(trim((string) ($question['code'] ?? '')));
+
+        return AttachmentService::signForAnswer(
+            $payload,
+            (int) ($session['team_id'] ?? 0),
+            $token,
+            (int) $session['id'],
+            (int) ($question['db_id'] ?? 0),
+            $code
+        );
+    }
+
+    public static function uploadCallback(string $token, array $payload, UploadedFile $file): array
+    {
+        $session = self::requireSession($token);
+        $question = self::answerAttachmentQuestion($session, (string) ($payload['question_code'] ?? ''));
+        $code = strtoupper(trim((string) ($question['code'] ?? '')));
+
+        return AttachmentService::callbackForAnswer(
+            $payload,
+            $file,
+            (int) ($session['team_id'] ?? 0),
+            (int) $session['id'],
+            (int) ($question['db_id'] ?? 0),
+            $code
+        );
+    }
+
+    private static function answerAttachmentQuestion(array $session, string $code): array
+    {
+        $code = strtoupper(trim($code));
+        if ($code === '') {
+            throw ApiException::validation('缺少题目编号', ['question_code' => ['请重新上传']]);
+        }
+        $snapshot = self::snapshot((int) $session['survey_id'], (int) $session['version_id']);
+        $questions = AnswerValidator::questionMap($snapshot);
+        $question = $questions[$code] ?? null;
+        if ($question === null || ($question['type'] ?? '') !== 'rich_text') {
+            throw ApiException::validation('该题不支持上传附件', [
+                'question_code' => ['仅富文本题支持图片上传'],
+            ]);
+        }
+        if ((int) ($question['db_id'] ?? 0) <= 0) {
+            throw ApiException::validation('题目缺少数据库 ID，请重新发布问卷');
+        }
+
+        return $question;
     }
 
     public static function draftAnswers(string $token): array
@@ -119,7 +186,11 @@ final class AnswerService
         $surveyId = (int) $session['survey_id'];
         $snapshot = self::snapshot($surveyId, (int) $session['version_id']);
         [$answers, $hiddenCodes] = self::applyLogic($session, $snapshot, $answers);
-        $validated = AnswerValidator::validate($snapshot, $answers, true, $hiddenCodes);
+        $context = [
+            'team_id' => (int) ($session['team_id'] ?? 0),
+            'session_id' => (int) $session['id'],
+        ];
+        $validated = AnswerValidator::validate($snapshot, $answers, true, $hiddenCodes, $context);
 
         foreach ($validated as $answer) {
             $questionId = (int) $answer['question_id'];
@@ -140,6 +211,11 @@ final class AnswerService
             }
         }
 
+        AttachmentService::syncAnswerLinks(
+            (int) $session['id'],
+            $context['team_id'],
+            self::richAttachmentMap($validated)
+        );
         Db::table('answer_sessions')->where('id', (int) $session['id'])->update([
             'updated_at' => date('Y-m-d H:i:s'),
         ]);
@@ -163,7 +239,11 @@ final class AnswerService
         $surveyId = (int) $session['survey_id'];
         $snapshot = self::snapshot($surveyId, (int) $session['version_id']);
         [$answers, $hiddenCodes] = self::applyLogic($session, $snapshot, $answers);
-        $validated = AnswerValidator::validate($snapshot, $answers, false, $hiddenCodes);
+        $context = [
+            'team_id' => (int) ($session['team_id'] ?? 0),
+            'session_id' => (int) $session['id'],
+        ];
+        $validated = AnswerValidator::validate($snapshot, $answers, false, $hiddenCodes, $context);
         $now = date('Y-m-d H:i:s');
 
         Db::startTrans();
@@ -188,6 +268,11 @@ final class AnswerService
                 ->where('record_id', 0)
                 ->update(['record_id' => $recordId]);
 
+            AttachmentService::syncAnswerLinks(
+                (int) $session['id'],
+                $context['team_id'],
+                self::richAttachmentMap($validated)
+            );
             Db::table('answer_sessions')->where('id', (int) $session['id'])->update([
                 'status' => 'submitted',
                 'updated_at' => $now,
@@ -249,7 +334,7 @@ final class AnswerService
     ): array {
         $row = Db::table('answer_sessions')
             ->join('surveys', 'surveys.id=answer_sessions.survey_id')
-            ->field('answer_sessions.*')
+            ->field('answer_sessions.*, surveys.team_id AS team_id')
             ->where('answer_sessions.token', $token)
             ->whereNull('surveys.deleted_at')
             ->find();
@@ -292,6 +377,28 @@ final class AnswerService
         foreach (AttachmentService::attachmentIdsFromHtml($value) as $id) {
             $ids[$id] = true;
         }
+    }
+
+    /**
+     * @return array<int, array<int, int>>
+     */
+    private static function richAttachmentMap(array $validated): array
+    {
+        $map = [];
+        foreach ($validated as $answer) {
+            if (($answer['question_type'] ?? '') !== 'rich_text') {
+                continue;
+            }
+            $questionId = (int) ($answer['question_id'] ?? 0);
+            $json = $answer['answer_json'] ?? [];
+            $html = is_array($json) ? (string) ($json['text'] ?? '') : '';
+            $ids = AttachmentService::attachmentIdsFromHtml($html);
+            if ($questionId > 0 && $ids !== []) {
+                $map[$questionId] = $ids;
+            }
+        }
+
+        return $map;
     }
 
     private static function settings(int $surveyId): array
@@ -490,7 +597,7 @@ final class AnswerService
         $type = (string) $answer['question_type'];
         $answerJson = $answer['answer_json'];
         $plain = $answer['answer_text'];
-        $sensitive = CryptoService::isSensitive($type);
+        $sensitive = !empty($answer['sensitive']) || CryptoService::isSensitive($type);
         $cipher = null;
         $masked = null;
 

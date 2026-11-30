@@ -145,9 +145,9 @@
       var attachmentId = safeToken(source.getAttribute('data-attachment-id'));
       var src = safeImageSrc(source.getAttribute('src'));
       node.setAttribute('alt', toText(source.getAttribute('alt')));
+      node.className = 'rich-image';
       if (attachmentId) {
         node.setAttribute('data-attachment-id', attachmentId);
-        node.className = 'rich-image';
         if (!src && state.sessionToken) {
           node.classList.add('rich-image--pending');
           api('/api/s/sessions/' + encodeURIComponent(state.sessionToken) + '/attachments/'
@@ -179,6 +179,78 @@
     if (!fragment.firstChild && fallback) fragment.appendChild(document.createTextNode(toText(fallback)));
     container.appendChild(fragment);
     return container;
+  }
+
+  function escapeHtml(value) {
+    return toText(value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function safeImageSourceForSave(value) {
+    var text = toText(value).trim();
+    if (!text) return '';
+    if (text.charAt(0) === '/' && text.indexOf('//') !== 0 && text.indexOf('..') === -1) return text;
+    var safe = safeImageSrc(text);
+    if (!safe) return '';
+    try {
+      var url = new URL(safe);
+      if (url.origin !== window.location.origin) return '';
+      return url.pathname + url.search;
+    } catch (error) { return ''; }
+  }
+
+  function serializeRichNode(node) {
+    if (!node) return '';
+    if (node.nodeType === 3) return escapeHtml(node.nodeValue || '');
+    if (node.nodeType !== 1) return '';
+    var rawTag = toText(node.tagName).toLowerCase();
+    if (rawTag === 'script' || rawTag === 'iframe' || rawTag === 'object' || rawTag === 'embed' || rawTag === 'style') return '';
+    var tag = RICH_ALIASES[rawTag] || rawTag;
+    var style = toText(node.getAttribute('style')).toLowerCase();
+    if (tag === 'span') {
+      if (/text-decoration[^;]*underline/.test(style)) tag = 'u';
+      else if (/font-weight\s*:\s*(bold|[6-9]00)/.test(style)) tag = 'strong';
+      else if (/font-style\s*:\s*italic/.test(style)) tag = 'em';
+    }
+    var children = Array.prototype.map.call(node.childNodes, serializeRichNode).join('');
+    if (!RICH_TAGS[tag]) return children;
+    var attrs = '';
+    if (tag === 'a') {
+      var href = safeLink(node.getAttribute('href'));
+      if (href) attrs += ' href="' + escapeHtml(href) + '"';
+    }
+    if (tag === 'img') {
+      var attachmentId = safeToken(node.getAttribute('data-attachment-id'));
+      var src = safeImageSourceForSave(node.getAttribute('src'));
+      if (attachmentId) attrs += ' data-attachment-id="' + escapeHtml(attachmentId) + '"';
+      if (src) attrs += ' src="' + escapeHtml(src) + '"';
+      attrs += ' alt="' + escapeHtml(node.getAttribute('alt') || '') + '"';
+      return '<img' + attrs + '>';
+    }
+    if (tag === 'br') return '<br>';
+    return '<' + tag + attrs + '>' + children + '</' + tag + '>';
+  }
+
+  function getRichHtml(editable) {
+    if (!editable) return '';
+    return Array.prototype.map.call(editable.childNodes, serializeRichNode).join('');
+  }
+
+  function setRichContent(editable, html) {
+    if (!editable) return;
+    clear(editable);
+    var fragment = document.createDocumentFragment();
+    if (typeof DOMParser !== 'undefined') {
+      var doc = new DOMParser().parseFromString(toText(html), 'text/html');
+      var body = doc && doc.body ? doc.body : null;
+      if (body) Array.prototype.forEach.call(body.childNodes, function (child) { appendSafeRichNode(child, fragment); });
+    } else {
+      fragment.appendChild(document.createTextNode(toText(html)));
+    }
+    editable.appendChild(fragment);
   }
 
   function uuid() {
@@ -225,7 +297,8 @@
     var method = (opts.method || 'GET').toUpperCase();
     var headers = { Accept: 'application/json' };
     var body = opts.body;
-    if (body !== undefined && body !== null) {
+    var isForm = typeof FormData !== 'undefined' && body instanceof FormData;
+    if (body !== undefined && body !== null && !isForm) {
       headers['Content-Type'] = 'application/json';
       body = JSON.stringify(body);
     }
@@ -248,6 +321,35 @@
         if (error instanceof ApiError) throw error;
         throw new ApiError(0, null, '网络连接失败，请检查网络后重试');
       });
+  }
+
+  function apiUpload(path, form, onProgress) {
+    return new Promise(function (resolve, reject) {
+      var xhr = new XMLHttpRequest();
+      xhr.open('POST', path, true);
+      xhr.withCredentials = true;
+      xhr.setRequestHeader('Accept', 'application/json');
+      if (xhr.upload && typeof xhr.upload.addEventListener === 'function') {
+        xhr.upload.addEventListener('progress', function (event) {
+          if (typeof onProgress !== 'function' || !event.lengthComputable || !event.total) return;
+          onProgress(Math.max(0, Math.min(100, Math.round(event.loaded * 100 / event.total))));
+        });
+      }
+      xhr.onload = function () {
+        var payload = null;
+        try { payload = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch (error) {
+          reject(new ApiError(xhr.status, null, '服务返回了无法解析的内容'));
+          return;
+        }
+        if (xhr.status < 200 || xhr.status >= 300 || !payload || payload.code !== 'OK') {
+          reject(new ApiError(xhr.status, payload, '上传失败（HTTP ' + xhr.status + '）'));
+          return;
+        }
+        resolve(payload.data);
+      };
+      xhr.onerror = function () { reject(new ApiError(0, null, '网络连接失败，请检查网络后重试')); };
+      xhr.send(form);
+    });
   }
 
   function collectMessages(value, output) {
@@ -296,7 +398,7 @@
     if (!modalRoot) return function () {};
     var overlay = el('div', { class: 'modal-overlay' });
     var body = opts.body || el('div');
-    var card = el('div', { class: 'modal-card' });
+    var card = el('div', { class: 'modal-card' + (opts.wide ? ' modal-card--wide' : '') });
     var closed = false;
 
     function close() {
@@ -364,6 +466,7 @@
   }
 
   function init() {
+    if (app) app.addEventListener('click', onRichImageClick);
     if (!shareHash) {
       renderBlock('链接无效', '请在正确的问卷链接中打开本页。');
       return;
@@ -635,6 +738,285 @@
     return header;
   }
 
+  function closestByClass(node, className) {
+    var current = node;
+    while (current && current !== document) {
+      if (current.classList && current.classList.contains(className)) return current;
+      current = current.parentNode;
+    }
+    return null;
+  }
+
+  function openLightbox(image) {
+    if (!image) return;
+    var caption = toText(image.getAttribute('alt'));
+    function show(src) {
+      if (!src || !safeImageSrc(src)) {
+        toast('图片暂时无法预览', 'warning');
+        return;
+      }
+      openModal({
+        title: caption || '图片预览',
+        wide: true,
+        body: el('div', { class: 'lightbox-body' },
+          el('img', { class: 'lightbox-image', src: src, alt: caption })
+        )
+      });
+    }
+    var src = safeImageSrc(image.getAttribute('src'));
+    if (src) {
+      show(src);
+      return;
+    }
+    var id = safeToken(image.getAttribute('data-attachment-id'));
+    if (!id || !state.sessionToken) {
+      toast('图片暂时无法预览', 'warning');
+      return;
+    }
+    api('/api/s/sessions/' + encodeURIComponent(state.sessionToken) + '/attachments/'
+      + encodeURIComponent(id) + '/signed-url').then(function (data) {
+      show(data && data.url ? data.url : '');
+    }).catch(function (error) { toast(errorMessage(error), 'error'); });
+  }
+
+  function onRichImageClick(event) {
+    var image = closestByClass(event.target, 'rich-image');
+    if (!image) return;
+    event.preventDefault();
+    openLightbox(image);
+  }
+
+  function openAnswerImageUpload(options) {
+    var opts = options || {};
+    var fileInput = el('input', { class: 'input', type: 'file', accept: 'image/png,image/jpeg,image/gif,image/webp' });
+    var errorNode = el('div', { class: 'form-error' });
+    var statusNode = el('div', { class: 'upload-status', text: '请选择图片文件' });
+    var progressFill = el('div', { class: 'upload-progress-fill' });
+    var progress = el('div', { class: 'upload-progress' }, progressFill);
+    var retryButton = el('button', { class: 'button', type: 'button', text: '重试上传' });
+    retryButton.style.display = 'none';
+    var retryTask = null;
+
+    function setProgress(value) { progressFill.style.width = Math.max(0, Math.min(100, value)) + '%'; }
+
+    function upload(file) {
+      errorNode.textContent = '';
+      retryButton.style.display = 'none';
+      statusNode.textContent = '正在申请上传凭证…';
+      setProgress(0);
+      return api('/api/s/sessions/' + encodeURIComponent(state.sessionToken) + '/uploads/sign', {
+        method: 'POST',
+        body: {
+          question_code: opts.code,
+          original_name: file.name,
+          mime_type: file.type,
+          size: file.size
+        }
+      }).then(function (credential) {
+        if (!credential || !credential.key || !credential.token) throw new Error('上传凭证无效');
+        statusNode.textContent = '正在上传…';
+        var form = new FormData();
+        form.append('key', toText(credential.key));
+        form.append('token', toText(credential.token));
+        form.append('question_code', toText(opts.code));
+        form.append('file', file, file.name);
+        var uploadUrl = credential.upload_url || ('/api/s/sessions/' + encodeURIComponent(state.sessionToken) + '/uploads/callback');
+        return apiUpload(uploadUrl, form, setProgress);
+      }).then(function (result) {
+        if (!result || !result.id || !result.url) throw new Error('上传结果无效');
+        statusNode.textContent = '上传完成';
+        setProgress(100);
+        if (typeof opts.onInsert === 'function') {
+          opts.onInsert(el('img', {
+            src: result.url,
+            'data-attachment-id': result.id,
+            alt: toText(file.name)
+          }));
+        }
+        toast('图片已插入', 'success');
+        return true;
+      }).catch(function (error) {
+        statusNode.textContent = '上传失败';
+        errorNode.textContent = errorMessage(error);
+        retryTask = function () { return upload(file); };
+        retryButton.style.display = '';
+        throw error;
+      });
+    }
+
+    retryButton.addEventListener('click', function () {
+      if (!retryTask) return;
+      retryButton.disabled = true;
+      var task = retryTask;
+      task().catch(function () { retryButton.disabled = false; }).then(function () { retryButton.disabled = false; });
+    });
+
+    var body = el('div', { class: 'modal-form' },
+      el('p', { class: 'field-hint', text: '仅支持 PNG、JPG、GIF、WebP 图片，单张不超过 10MB，每题最多 5 张。' }),
+      el('div', { class: 'field' }, el('label', { text: '选择图片' }), fileInput),
+      progress,
+      statusNode,
+      errorNode,
+      retryButton
+    );
+    openModal({
+      title: '插入图片',
+      body: body,
+      actions: [
+        { label: '取消', onClick: function (close) { close(); } },
+        {
+          label: '上传并插入',
+          primary: true,
+          onClick: function (close, button) {
+            var file = fileInput.files && fileInput.files[0] ? fileInput.files[0] : null;
+            if (!file) {
+              errorNode.textContent = '请选择图片文件';
+              return false;
+            }
+            if (file.type.indexOf('image/') !== 0 || number(file.size, 0) > 10 * 1024 * 1024) {
+              errorNode.textContent = '图片格式不支持或超过 10MB';
+              return false;
+            }
+            if (opts.editable && opts.editable.querySelectorAll('img[data-attachment-id]').length >= 5) {
+              errorNode.textContent = '每道题最多插入 5 张图片';
+              return false;
+            }
+            button.disabled = true;
+            return upload(file).then(function () {
+              close();
+              return true;
+            }).catch(function () {
+              button.disabled = false;
+              return false;
+            });
+          }
+        }
+      ]
+    });
+  }
+
+  function createAnswerRichField(question, code, initialHtml, onChange) {
+    var editable = el('div', {
+      class: 'rich-editor',
+      contenteditable: 'true',
+      role: 'textbox',
+      'aria-label': '富文本答案'
+    });
+    setRichContent(editable, initialHtml);
+    var toolbar = el('div', { class: 'rich-toolbar' });
+    var savedRange = null;
+
+    function commit() {
+      if (typeof onChange === 'function') onChange(getRichHtml(editable));
+    }
+    function saveSelection() {
+      var selection = window.getSelection ? window.getSelection() : null;
+      if (selection && selection.rangeCount && editable.contains(selection.anchorNode)) {
+        savedRange = selection.getRangeAt(0).cloneRange();
+      }
+    }
+    function restoreSelection() {
+      editable.focus();
+      if (!savedRange) return;
+      try {
+        var selection = window.getSelection ? window.getSelection() : null;
+        if (selection) {
+          selection.removeAllRanges();
+          selection.addRange(savedRange);
+        }
+      } catch (error) { savedRange = null; }
+    }
+    function runCommand(name, value) {
+      if (typeof document.execCommand !== 'function') {
+        toast('当前浏览器不支持该格式按钮', 'warning');
+        return;
+      }
+      restoreSelection();
+      document.execCommand(name, false, value || null);
+      saveSelection();
+      commit();
+    }
+
+    [
+      { label: 'B', title: '加粗', command: 'bold', className: 'rich-button--bold' },
+      { label: 'I', title: '斜体', command: 'italic', className: 'rich-button--italic' },
+      { label: '• 列表', title: '项目列表', command: 'insertUnorderedList' }
+    ].forEach(function (item) {
+      var button = el('button', {
+        class: 'rich-button ' + item.className,
+        type: 'button',
+        text: item.label,
+        title: item.title
+      });
+      button.addEventListener('mousedown', function (event) { event.preventDefault(); });
+      button.addEventListener('click', function () { runCommand(item.command); });
+      toolbar.appendChild(button);
+    });
+
+    var linkButton = el('button', { class: 'rich-button', type: 'button', text: '链接', title: '插入链接' });
+    linkButton.addEventListener('mousedown', function (event) { event.preventDefault(); });
+    linkButton.addEventListener('click', function () {
+      saveSelection();
+      var input = el('input', { class: 'input', type: 'url', placeholder: 'https://example.com' });
+      openModal({
+        title: '插入链接',
+        body: el('div', { class: 'field' }, el('label', { text: '链接地址' }), input),
+        actions: [
+          { label: '取消', onClick: function (close) { close(); } },
+          {
+            label: '插入',
+            primary: true,
+            onClick: function (close) {
+              var href = safeLink(input.value);
+              if (!href) {
+                toast('请输入有效的 http/https 链接', 'warning');
+                return false;
+              }
+              runCommand('createLink', href);
+              close();
+              return true;
+            }
+          }
+        ]
+      });
+    });
+    toolbar.appendChild(linkButton);
+
+    var imageButton = el('button', { class: 'rich-button', type: 'button', text: '图片', title: '插入图片' });
+    imageButton.addEventListener('mousedown', function (event) { event.preventDefault(); });
+    imageButton.addEventListener('click', function () {
+      saveSelection();
+      openAnswerImageUpload({
+        code: code,
+        editable: editable,
+        onInsert: function (imageNode) {
+          restoreSelection();
+          var range = savedRange;
+          try {
+            var selection = window.getSelection ? window.getSelection() : null;
+            if (selection && selection.rangeCount) range = selection.getRangeAt(0);
+          } catch (error) { /* 使用已保存选区 */ }
+          if (range && range.commonAncestorContainer && editable.contains(range.commonAncestorContainer)) {
+            range.deleteContents();
+            range.insertNode(imageNode);
+            range.setStartAfter(imageNode);
+            range.collapse(true);
+          } else {
+            editable.appendChild(imageNode);
+          }
+          savedRange = null;
+          commit();
+        }
+      });
+    });
+    toolbar.appendChild(imageButton);
+
+    editable.addEventListener('input', commit);
+    editable.addEventListener('keyup', saveSelection);
+    editable.addEventListener('mouseup', saveSelection);
+    return el('div', { class: 'rich-field' }, toolbar, editable);
+  }
+
   function renderQuestion(question) {
     var code = normalizeCode(question.code);
     var card = el('div', { class: 'question-card' + (NON_ANSWER[question.type] ? (question.type === 'statement' ? ' statement-card' : ' page-break-card') : '') });
@@ -658,6 +1040,19 @@
     appendQuestionInput(inputHost, question, code);
     card.appendChild(inputHost);
     return card;
+  }
+
+  function plainRichText(html) {
+    return toText(html)
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(?:p|div|li|h3|h4|h5|blockquote)>/gi, '\n')
+      .replace(/<[^>]*>/g, '')
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
   }
 
   function appendQuestionInput(host, question, code) {
@@ -723,8 +1118,10 @@
     }
 
     if (type === 'rating') {
-      var max = Math.max(1, Math.min(20, number(settings.max, 5)));
-      var min = Math.min(max, number(settings.min, 1));
+      var ruleMax = ruleValue(question, 'max');
+      var ruleMin = ruleValue(question, 'min');
+      var max = Math.max(1, Math.min(20, number(ruleMax !== null ? ruleMax : settings.max, 5)));
+      var min = Math.min(max, number(ruleMin !== null ? ruleMin : settings.min, 1));
       var ratingRow = el('div', { class: 'rating-row' });
       for (var value = min; value <= max; value += 1) {
         (function (current) {
@@ -741,28 +1138,84 @@
       return;
     }
 
+    if (type === 'rich_text') {
+      var savedAnswer = state.answers[code] || {};
+      var savedJson = savedAnswer.answer_json && typeof savedAnswer.answer_json === 'object' ? savedAnswer.answer_json : {};
+      var richField = createAnswerRichField(question, code, toText(savedJson.text || savedJson.html || ''), function (html) {
+        handleChange(question, html, plainRichText(html));
+      });
+      host.appendChild(richField);
+      return;
+    }
+
     if (type === 'textarea') {
       var textarea = el('textarea', { class: 'textarea', placeholder: '请输入' });
-      if (settings.maxlength) textarea.setAttribute('maxlength', String(number(settings.maxlength, 1000)));
+      var textareaMax = ruleValue(question, 'max_length');
+      var textareaMin = ruleValue(question, 'min_length');
+      var textareaPattern = ruleValue(question, 'pattern');
+      if (textareaMax !== null || settings.maxlength) textarea.setAttribute('maxlength', String(number(textareaMax !== null ? textareaMax : settings.maxlength, 1000)));
+      if (textareaMin !== null) textarea.setAttribute('minlength', String(number(textareaMin, 0)));
+      if (textareaPattern !== null) textarea.setAttribute('pattern', toText(textareaPattern));
       if (settings.rows) textarea.setAttribute('rows', String(number(settings.rows, 4)));
       textarea.addEventListener('input', function () { handleChange(question, textarea.value, textarea.value); });
       host.appendChild(textarea);
       return;
     }
 
-    if (type === 'date') {
-      var date = el('input', { class: 'input', type: 'date' });
+    if (type === 'date' || type === 'datetime') {
+      var date = el('input', { class: 'input', type: type === 'datetime' ? 'datetime-local' : 'date' });
+      var after = ruleValue(question, 'date_after');
+      var before = ruleValue(question, 'date_before');
+      if (after !== null) date.setAttribute('min', dateInputValue(after, type));
+      if (before !== null) date.setAttribute('max', dateInputValue(before, type));
       date.addEventListener('change', function () { handleChange(question, date.value, date.value); });
       host.appendChild(date);
       return;
     }
 
     var fallbackInput = el('input', { class: 'input', type: inputType(type), placeholder: '请输入' });
-    if (settings.maxlength) fallbackInput.setAttribute('maxlength', String(number(settings.maxlength, 200)));
-    if (settings.min !== undefined) fallbackInput.setAttribute('min', String(settings.min));
-    if (settings.max !== undefined) fallbackInput.setAttribute('max', String(settings.max));
+    var maxLength = ruleValue(question, 'max_length');
+    var minLength = ruleValue(question, 'min_length');
+    var pattern = ruleValue(question, 'pattern');
+    var minValue = ruleValue(question, 'min');
+    var maxValue = ruleValue(question, 'max');
+    if (maxLength !== null || settings.maxlength) fallbackInput.setAttribute('maxlength', String(number(maxLength !== null ? maxLength : settings.maxlength, 200)));
+    if (minLength !== null) fallbackInput.setAttribute('minlength', String(number(minLength, 0)));
+    if (pattern !== null) fallbackInput.setAttribute('pattern', toText(pattern));
+    if (minValue !== null) fallbackInput.setAttribute('min', String(minValue));
+    else if (settings.min !== undefined) fallbackInput.setAttribute('min', String(settings.min));
+    if (maxValue !== null) fallbackInput.setAttribute('max', String(maxValue));
+    else if (settings.max !== undefined) fallbackInput.setAttribute('max', String(settings.max));
+    if (type === 'phone') fallbackInput.setAttribute('inputmode', 'numeric');
     fallbackInput.addEventListener('input', function () { handleChange(question, fallbackInput.value, fallbackInput.value); });
     host.appendChild(fallbackInput);
+  }
+
+  function ruleValue(question, type) {
+    var rules = question.settings && question.settings.validation_rules;
+    if (!Array.isArray(rules)) return null;
+    for (var i = 0; i < rules.length; i += 1) {
+      if (rules[i] && rules[i].type === type && rules[i].value !== null && rules[i].value !== undefined) {
+        return rules[i].value;
+      }
+    }
+    return null;
+  }
+
+  function requiredMessage(question) {
+    var rules = question.settings && question.settings.validation_rules;
+    if (Array.isArray(rules)) {
+      for (var i = 0; i < rules.length; i += 1) {
+        if (rules[i] && rules[i].type === 'required' && toText(rules[i].message)) return toText(rules[i].message);
+      }
+    }
+    return '本题为必答';
+  }
+
+  function dateInputValue(value, type) {
+    var text = toText(value);
+    if (!text) return '';
+    return type === 'datetime' ? text.slice(0, 16) : text.slice(0, 10);
   }
 
   function inputType(type) {
@@ -852,6 +1305,11 @@
     var answer = state.answers[normalizeCode(code)];
     if (!answer) return false;
     var json = answer.answer_json || {};
+    var question = state.questionMap[code];
+    if (question && question.type === 'rich_text') {
+      var html = toText(json.text || json.html || '');
+      return plainRichText(html) !== '' || /data-attachment-id/.test(html);
+    }
     var value = json.text !== undefined ? json.text
       : json.value !== undefined ? json.value
       : json.option_code !== undefined ? json.option_code
@@ -894,6 +1352,7 @@
       }
     }).catch(function (error) {
       if (state.saveStatus) state.saveStatus.textContent = '自动保存失败，将继续重试';
+      if (error.status === 422) applyValidationErrors(error.errors);
       toast(errorMessage(error), 'error');
     });
   }
@@ -966,6 +1425,11 @@
         Array.prototype.forEach.call(card.querySelectorAll('.rating-option'), function (button) {
           button.classList.toggle('is-active', button.textContent === String(ratingValue));
         });
+        return;
+      }
+      if (type === 'rich_text') {
+        var editable = card.querySelector('.rich-editor');
+        if (editable) setRichContent(editable, toText(json.text || json.html || ''));
         return;
       }
       var raw = json.text !== undefined ? json.text
@@ -1080,7 +1544,7 @@
       return question.required && !hasAnswer(question.code);
     });
     if (missing.length) {
-      markQuestionError(missing[0].code, '本题为必答');
+      markQuestionError(missing[0].code, requiredMessage(missing[0]));
       scrollToQuestion(missing[0].code);
       toast('还有 ' + missing.length + ' 道必答题未完成', 'warning');
       return;
@@ -1089,13 +1553,19 @@
     state.submitting = true;
     state.submitButton.disabled = true;
     state.submitButton.textContent = '提交中…';
-    if (state.saveStatus) state.saveStatus.textContent = '正在提交答卷…';
-
     var answers = answerArray();
-    api('/api/s/sessions/' + encodeURIComponent(state.sessionToken) + '/submit', {
-      method: 'POST',
-      body: { answers: answers },
-      idempotencyKey: getIdempotencyKey()
+    window.clearTimeout(state.saveTimer);
+    if (state.saveStatus) state.saveStatus.textContent = '正在保存答案…';
+    api('/api/s/sessions/' + encodeURIComponent(state.sessionToken) + '/answers', {
+      method: 'PUT',
+      body: { answers: answers }
+    }).then(function () {
+      if (state.saveStatus) state.saveStatus.textContent = '正在提交答卷…';
+      return api('/api/s/sessions/' + encodeURIComponent(state.sessionToken) + '/submit', {
+        method: 'POST',
+        body: { answers: answers },
+        idempotencyKey: getIdempotencyKey()
+      });
     }).then(function (result) {
       return showSuccess(result || {});
     }).catch(function (error) {

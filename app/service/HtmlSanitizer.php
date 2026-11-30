@@ -58,6 +58,51 @@ final class HtmlSanitizer
         return $cleaned;
     }
 
+    /**
+     * 答题端富文本只允许通过附件 ID 引用图片，不能裸写 /uploads/ 路径。
+     */
+    public static function cleanAnswer(?string $html): string
+    {
+        $clean = self::clean($html);
+        if ($clean === '' || !str_contains($clean, '<img')) {
+            return $clean;
+        }
+
+        $previous = libxml_use_internal_errors(true);
+        $source = new DOMDocument();
+        $source->loadHTML(
+            '<!doctype html><html><head><meta charset="UTF-8"></head><body>' . $clean . '</body></html>',
+            LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING
+        );
+        libxml_clear_errors();
+        libxml_use_internal_errors($previous);
+
+        $body = $source->getElementsByTagName('body')->item(0);
+        if ($body === null) {
+            return '';
+        }
+        foreach (iterator_to_array($body->getElementsByTagName('img')) as $image) {
+            if (!$image->hasAttribute('data-attachment-id')) {
+                if ($image->parentNode !== null) {
+                    $image->parentNode->removeChild($image);
+                }
+                continue;
+            }
+            $image->removeAttribute('src');
+        }
+
+        $output = new DOMDocument('1.0', 'UTF-8');
+        $result = '';
+        foreach (iterator_to_array($body->childNodes) as $node) {
+            $imported = $output->importNode($node, true);
+            if ($imported !== false) {
+                $result .= (string) $output->saveHTML($imported);
+            }
+        }
+
+        return $result;
+    }
+
     private static function sanitizeNode(DOMNode $node, DOMDocument $output): ?DOMNode
     {
         if ($node instanceof DOMText) {

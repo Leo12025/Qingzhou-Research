@@ -33,6 +33,9 @@
   ];
 
   var OPTION_TYPES = { single_choice: 1, multiple_choice: 1, dropdown: 1, list: 1, image_choice: 1, ranking: 1 };
+  var SINGLE_TYPES = { single_choice: 1, dropdown: 1, image_choice: 1 };
+  var MULTI_TYPES = { multiple_choice: 1, list: 1, ranking: 1, percentage: 1 };
+  var NUMBER_TYPES = { number: 1, rating: 1, slider: 1, calculation: 1 };
   var TEXT_TYPES = { text: 1, textarea: 1, phone: 1, email: 1, url: 1, blank_fill: 1, essay: 1, rich_text: 1 };
   var NON_ANSWER_TYPES = { statement: 1, page_break: 1 };
 
@@ -126,6 +129,17 @@
     li: 1, br: 1, h3: 1, h4: 1, h5: 1, blockquote: 1, img: 1
   };
   var RICH_ALIASES = { b: 'strong', i: 'em', div: 'p', font: 'span' };
+
+  var VALIDATION_RULE_TYPES = [
+    { value: 'required', name: '必答', needsValue: false },
+    { value: 'min', name: '最小值', needsValue: true },
+    { value: 'max', name: '最大值', needsValue: true },
+    { value: 'min_length', name: '最少字数', needsValue: true },
+    { value: 'max_length', name: '最多字数', needsValue: true },
+    { value: 'pattern', name: '正则表达式', needsValue: true },
+    { value: 'date_after', name: '不早于日期', needsValue: true },
+    { value: 'date_before', name: '不晚于日期', needsValue: true }
+  ];
 
   function escapeHtml(value) {
     return toText(value)
@@ -2105,6 +2119,7 @@
       ));
 
       form.appendChild(renderSettingsFields(question));
+      form.appendChild(renderValidationRules(question));
       if (OPTION_TYPES[question.type]) form.appendChild(renderOptionEditor(question));
 
       right.appendChild(form);
@@ -2268,6 +2283,143 @@
         addNumber('最晚日期（留空不限）', 'max_date');
       }
       return wrapper;
+    }
+
+    function renderValidationRules(question) {
+      if (!question.settings || typeof question.settings !== 'object') question.settings = {};
+      if (!Array.isArray(question.settings.validation_rules)) question.settings.validation_rules = [];
+      var rules = question.settings.validation_rules;
+      var wrapper = el('div', { class: 'property-form' });
+      wrapper.appendChild(el('h4', { class: 'panel-heading', text: '校验规则' }));
+      var list = el('div', { class: 'option-editor' });
+
+      function renderList() {
+        clear(list);
+        if (!rules.length) list.appendChild(el('p', { class: 'field-hint', text: '暂无规则，题型的必答与格式校验仍由服务端执行。' }));
+        rules.forEach(function (rule, index) {
+          var meta = VALIDATION_RULE_TYPES.filter(function (item) { return item.value === rule.type; })[0] || VALIDATION_RULE_TYPES[0];
+          var typeSelect = el('select', { class: 'select' });
+          VALIDATION_RULE_TYPES.forEach(function (item) {
+            var option = el('option', { value: item.value, text: item.name });
+            if (item.value === rule.type) option.selected = true;
+            typeSelect.appendChild(option);
+          });
+          typeSelect.addEventListener('change', function () {
+            var next = VALIDATION_RULE_TYPES.filter(function (item) { return item.value === typeSelect.value; })[0];
+            rule.type = typeSelect.value;
+            rule.value = next && next.needsValue ? (rule.value === undefined || rule.value === null ? '' : rule.value) : null;
+            markDirty();
+            renderList();
+          });
+
+          var valueInput = el('input', {
+            class: 'input',
+            type: 'text',
+            value: rule.value === null || rule.value === undefined ? '' : String(rule.value),
+            placeholder: meta.needsValue ? '规则值' : '无需填写'
+          });
+          valueInput.disabled = !meta.needsValue;
+          valueInput.addEventListener('input', function () {
+            rule.value = valueInput.value.trim();
+            markDirty();
+          });
+
+          var messageInput = el('input', {
+            class: 'input',
+            type: 'text',
+            value: rule.message || '',
+            placeholder: '错误提示（留空使用默认）'
+          });
+          messageInput.addEventListener('input', function () {
+            rule.message = messageInput.value;
+            markDirty();
+          });
+
+          var remove = el('button', { class: 'icon-button', type: 'button', text: '×', title: '删除规则' });
+          remove.addEventListener('click', function () {
+            rules.splice(index, 1);
+            markDirty();
+            renderList();
+          });
+          list.appendChild(el('div', { class: 'option-row' }, typeSelect, valueInput, messageInput, remove));
+        });
+      }
+
+      renderList();
+      wrapper.appendChild(list);
+      var add = el('button', { class: 'button button--small', type: 'button', text: '+ 添加规则' });
+      add.addEventListener('click', function () {
+        rules.push({ type: 'max_length', value: '200', message: '' });
+        markDirty();
+        renderList();
+      });
+      wrapper.appendChild(add);
+      var sample = el('button', { class: 'button button--small', type: 'button', text: '试跑样例' });
+      sample.addEventListener('click', function () { openValidationSample(question); });
+      wrapper.appendChild(sample);
+      return wrapper;
+    }
+
+    function openValidationSample(question) {
+      function flattenMessages(value, output) {
+        output = output || [];
+        if (value === null || value === undefined) return output;
+        if (Array.isArray(value)) {
+          value.forEach(function (item) { flattenMessages(item, output); });
+          return output;
+        }
+        if (typeof value === 'object') {
+          Object.keys(value).forEach(function (key) { flattenMessages(value[key], output); });
+          return output;
+        }
+        output.push(String(value));
+        return output;
+      }
+
+      function sampleAnswer(raw) {
+        var code = toText(question.code).toUpperCase().replace(/\s+/g, '');
+        var json = {};
+        if (SINGLE_TYPES[question.type]) json.option_code = toText(raw).toUpperCase();
+        else if (MULTI_TYPES[question.type]) json.option_codes = toText(raw).split(/[,，]/).map(function (item) { return item.trim().toUpperCase(); }).filter(Boolean);
+        else if (NUMBER_TYPES[question.type]) json.value = number(raw, 0);
+        else if (question.type === 'true_false') json.value = raw === 'true' || raw === '1';
+        else if (question.type === 'date' || question.type === 'datetime') json[question.type] = raw;
+        else json.text = raw;
+        return [{ question_code: code, answer_json: json, answer_text: raw }];
+      }
+
+      var input = el('textarea', { class: 'textarea', rows: '4', placeholder: '输入样例值，空值可用于测试必答规则' });
+      var result = el('p', { class: 'field-hint', text: '结果将在这里显示。试跑使用当前编辑器中的规则，无需先保存草稿。' });
+      openModal({
+        title: '校验规则试跑 · ' + question.code,
+        body: el('div', {}, el('div', { class: 'field' }, el('label', { text: '样例值' }), input), result),
+        actions: [
+          { label: '关闭', onClick: function (close) { close(); } },
+          {
+            label: '试跑',
+            className: 'button button--primary',
+            closeOnClick: false,
+            onClick: function (close, button) {
+              button.disabled = true;
+              result.textContent = '正在校验…';
+              return api('/api/v1/surveys/' + editor.id + '/answers/validate', {
+                method: 'POST',
+                body: { draft: editor.draft, answers: sampleAnswer(input.value) }
+              }).then(function (data) {
+                var errors = data && data.errors ? data.errors : {};
+                var code = toText(question.code).toUpperCase().replace(/\s+/g, '');
+                var messages = flattenMessages(errors[code] || errors[question.code] || errors.answers || [], []);
+                result.textContent = messages.length
+                  ? '不通过：' + messages.join('；')
+                  : '通过：样例满足当前规则';
+                toast(messages.length ? '样例未通过校验' : '样例通过校验', messages.length ? 'error' : 'success');
+              }).catch(function (error) {
+                result.textContent = '试跑失败：' + errorMessage(error);
+              }).then(function () { button.disabled = false; });
+            }
+          }
+        ]
+      });
     }
 
     function renderOptionEditor(question) {

@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace app\service;
 
-use app\exception\ApiException;
 use RuntimeException;
 
 final class CryptoService
@@ -13,7 +12,7 @@ final class CryptoService
 
     public static function encrypt(string $plain, string $key): string
     {
-        self::assertKey($key);
+        $key = self::normalizeKey($key);
         $iv = random_bytes(16);
         $cipher = openssl_encrypt($plain, self::METHOD, $key, OPENSSL_RAW_DATA, $iv);
         if ($cipher === false) {
@@ -25,7 +24,7 @@ final class CryptoService
 
     public static function decrypt(string $payload, string $key): string
     {
-        self::assertKey($key);
+        $key = self::normalizeKey($key);
         $decoded = base64_decode($payload, true);
         if ($decoded === false || strlen($decoded) <= 16) {
             throw new RuntimeException('敏感字段密文格式错误');
@@ -73,10 +72,8 @@ final class CryptoService
         return in_array($type, ['phone', 'id_card', 'email'], true);
     }
 
-    private static function assertKey(string $key): void
+    private static function normalizeKey(string $key): string
     {
-        if (strlen($key) !== 32) {
-            throw ApiException::of('INTERNAL_ERROR', 'APP_KEY 必须为 32 字节', 500);
-        }
+        return strlen($key) === 32 ? $key : hash('sha256', $key, true);
     }
 }
