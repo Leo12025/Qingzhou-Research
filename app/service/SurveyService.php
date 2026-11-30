@@ -1,0 +1,571 @@
+<?php
+
+declare(strict_types=1);
+
+namespace app\service;
+
+use app\exception\ApiException;
+use think\facade\Db;
+use Throwable;
+
+final class SurveyService
+{
+    private static function now(): string
+    {
+        return date('Y-m-d H:i:s');
+    }
+
+    public static function create(array $payload, int $userId, int $teamId): array
+    {
+        $draft = DraftValidator::normalize($payload);
+        $surveyId = Db::table('surveys')->insertGetId([
+            'team_id' => $teamId,
+            'creator_id' => $userId,
+            'title' => $draft['title'],
+            'description' => $draft['description'],
+            'type' => $draft['type'],
+            'status' => 'draft',
+            'share_hash' => self::generateShareHash(),
+            'draft_version_no' => 1,
+            'response_count' => 0,
+            'draft_json' => self::encode($draft),
+            'created_at' => self::now(),
+            'updated_at' => self::now(),
+        ]);
+        $surveyId = (int) $surveyId;
+
+        Db::startTrans();
+        try {
+            $synced = self::syncStructured($surveyId, $draft);
+            Db::table('surveys')->where('id', $surveyId)->update([
+                'draft_json' => self::encode($synced),
+                'updated_at' => self::now(),
+            ]);
+            Db::commit();
+        } catch (Throwable $exception) {
+            Db::rollback();
+            throw $exception;
+        }
+
+        return self::detail($surveyId, $userId, $teamId);
+    }
+
+    public static function index(int $userId, int $teamId, array $query): array
+    {
+        $page = max(1, (int) ($query['page'] ?? 1));
+        $perPage = min(100, max(1, (int) ($query['per_page'] ?? 20)));
+
+        $db = Db::table('surveys')
+            ->where('team_id', $teamId)
+            ->whereNull('deleted_at');
+
+        if (isset($query['status']) && $query['status'] !== '') {
+            $db->where('status', (string) $query['status']);
+        }
+        if (isset($query['type']) && $query['type'] !== '') {
+            $db->where('type', (string) $query['type']);
+        }
+        if (isset($query['keyword']) && $query['keyword'] !== '') {
+            $db->whereLike('title', '%' . $query['keyword'] . '%');
+        }
+
+        $total = (clone $db)->count();
+        $rows = $db->order('id', 'desc')
+            ->page($page, $perPage)
+            ->select()
+            ->toArray();
+
+        $items = array_map(static function (array $row): array {
+            $row['draft'] = self::decode($row['draft_json'] ?? null);
+            unset($row['draft_json']);
+            $row['share_url'] = '/s/' . $row['share_hash'];
+            return $row;
+        }, $rows);
+
+        return [
+            'items' => $items,
+            'total' => $total,
+            'page' => $page,
+            'per_page' => $perPage,
+            'has_more' => $page * $perPage < $total,
+        ];
+    }
+
+    public static function detail(int $surveyId, int $userId, int $teamId): array
+    {
+        $survey = self::findSurvey($surveyId, $userId, $teamId);
+        $survey['draft'] = self::decode($survey['draft_json'] ?? null);
+        $survey['share_url'] = '/s/' . $survey['share_hash'];
+        unset($survey['draft_json']);
+
+        return $survey;
+    }
+
+    public static function saveDraft(int $surveyId, array $payload, int $userId, int $teamId): array
+    {
+        $survey = self::findSurvey($surveyId, $userId, $teamId);
+        if (!AccessService::canEditSurvey($userId, $surveyId)) {
+            throw ApiException::authForbidden();
+        }
+        if (!in_array((string) $survey['status'], ['draft', 'collecting', 'paused'], true)) {
+            throw ApiException::surveyStateConflict();
+        }
+
+        $clientRevision = (int) ($payload['revision'] ?? 0);
+        $serverRevision = (int) ($survey['draft_version_no'] ?? 0);
+        if ($clientRevision > 0 && $clientRevision !== $serverRevision) {
+            throw ApiException::surveyStateConflict('草稿版本冲突，请刷新后重试');
+        }
+
+        $rawDraft = isset($payload['draft']) && is_array($payload['draft']) ? $payload['draft'] : $payload;
+        $draft = DraftValidator::normalize($rawDraft);
+
+        Db::startTrans();
+        try {
+            $synced = self::syncStructured($surveyId, $draft);
+            Db::table('surveys')->where('id', $surveyId)->update([
+                'title' => $draft['title'],
+                'description' => $draft['description'],
+                'type' => $draft['type'],
+                'draft_json' => self::encode($synced),
+                'draft_version_no' => $serverRevision + 1,
+                'updated_at' => self::now(),
+            ]);
+            Db::commit();
+        } catch (Throwable $exception) {
+            Db::rollback();
+            throw $exception;
+        }
+
+        return self::detail($surveyId, $userId, $teamId);
+    }
+
+    public static function publish(int $surveyId, int $userId, int $teamId): array
+    {
+        $survey = self::findSurvey($surveyId, $userId, $teamId);
+        if (!AccessService::canEditSurvey($userId, $surveyId)) {
+            throw ApiException::authForbidden();
+        }
+        if ((string) $survey['status'] === 'pending') {
+            throw ApiException::approvalRequired();
+        }
+        if (!in_array((string) $survey['status'], ['draft', 'paused'], true)) {
+            throw ApiException::surveyStateConflict();
+        }
+
+        $draft = self::decode($survey['draft_json'] ?? null);
+        if ($draft === []) {
+            throw ApiException::validation('问卷草稿为空，不能发布');
+        }
+
+        $nextVersion = (int) Db::table('survey_versions')
+            ->where('survey_id', $surveyId)
+            ->max('version_no') + 1;
+        $snapshot = $draft;
+        $snapshot['version_no'] = $nextVersion;
+        $snapshot['survey_id'] = $surveyId;
+        $snapshot['published_at'] = self::now();
+
+        Db::startTrans();
+        try {
+            $versionId = Db::table('survey_versions')->insertGetId([
+                'survey_id' => $surveyId,
+                'version_no' => $nextVersion,
+                'snapshot_json' => self::encode($snapshot),
+                'change_log' => '发布版本 ' . $nextVersion,
+                'is_published' => 1,
+                'created_by' => $userId,
+                'created_at' => self::now(),
+            ]);
+
+            Db::table('surveys')->where('id', $surveyId)->update([
+                'status' => 'collecting',
+                'current_version_id' => $versionId,
+                'published_at' => self::now(),
+                'updated_at' => self::now(),
+            ]);
+            Db::commit();
+        } catch (Throwable $exception) {
+            Db::rollback();
+            throw $exception;
+        }
+
+        return self::detail($surveyId, $userId, $teamId);
+    }
+
+    public static function requestApproval(int $surveyId, int $userId, int $teamId): array
+    {
+        $survey = self::findSurvey($surveyId, $userId, $teamId);
+        if (!AccessService::canEditSurvey($userId, $surveyId)) {
+            throw ApiException::authForbidden();
+        }
+        if ((string) $survey['status'] !== 'draft') {
+            throw ApiException::surveyStateConflict('仅草稿状态可提交发布审批');
+        }
+
+        Db::startTrans();
+        try {
+            Db::table('approval_records')->insert([
+                'team_id' => $teamId,
+                'survey_id' => $surveyId,
+                'target_version_no' => (int) ($survey['draft_version_no'] ?? 1) + 1,
+                'applicant_id' => $userId,
+                'status' => 'pending',
+                'submitted_at' => self::now(),
+                'created_at' => self::now(),
+            ]);
+            Db::table('surveys')->where('id', $surveyId)->update([
+                'status' => 'pending',
+                'updated_at' => self::now(),
+            ]);
+            Db::commit();
+        } catch (Throwable $exception) {
+            Db::rollback();
+            throw $exception;
+        }
+
+        return self::detail($surveyId, $userId, $teamId);
+    }
+
+    public static function pause(int $surveyId, int $userId, int $teamId): array
+    {
+        return self::changeStatus($surveyId, $userId, $teamId, 'collecting', 'paused');
+    }
+
+    public static function resume(int $surveyId, int $userId, int $teamId): array
+    {
+        return self::changeStatus($surveyId, $userId, $teamId, 'paused', 'collecting');
+    }
+
+    public static function close(int $surveyId, int $userId, int $teamId): array
+    {
+        $survey = self::findSurvey($surveyId, $userId, $teamId);
+        if (!AccessService::canEditSurvey($userId, $surveyId)) {
+            throw ApiException::authForbidden();
+        }
+        if (!in_array((string) $survey['status'], ['collecting', 'paused'], true)) {
+            throw ApiException::surveyStateConflict('仅收集中或已暂停的问卷可以结束');
+        }
+
+        Db::table('surveys')->where('id', $surveyId)->update([
+            'status' => 'closed',
+            'closed_at' => self::now(),
+            'updated_at' => self::now(),
+        ]);
+
+        return self::detail($surveyId, $userId, $teamId);
+    }
+
+    public static function duplicate(int $surveyId, int $userId, int $teamId): array
+    {
+        $survey = self::findSurvey($surveyId, $userId, $teamId);
+        $draft = self::decode($survey['draft_json'] ?? null);
+        $draft['title'] = ($draft['title'] ?? $survey['title']) . '（副本）';
+
+        Db::startTrans();
+        try {
+            $newId = Db::table('surveys')->insertGetId([
+                'team_id' => $teamId,
+                'creator_id' => $userId,
+                'title' => $draft['title'],
+                'description' => $draft['description'] ?? null,
+                'type' => $draft['type'] ?? 'survey',
+                'status' => 'draft',
+                'share_hash' => self::generateShareHash(),
+                'draft_version_no' => 1,
+                'response_count' => 0,
+                'draft_json' => self::encode($draft),
+                'created_at' => self::now(),
+                'updated_at' => self::now(),
+            ]);
+            $newId = (int) $newId;
+            $synced = self::syncStructured($newId, DraftValidator::normalize($draft));
+            Db::table('surveys')->where('id', $newId)->update([
+                'draft_json' => self::encode($synced),
+                'updated_at' => self::now(),
+            ]);
+            Db::commit();
+        } catch (Throwable $exception) {
+            Db::rollback();
+            throw $exception;
+        }
+
+        return self::detail($newId, $userId, $teamId);
+    }
+
+    public static function versions(int $surveyId, int $userId, int $teamId): array
+    {
+        self::findSurvey($surveyId, $userId, $teamId);
+
+        return Db::table('survey_versions')
+            ->field('id,version_no,change_log,is_published,created_by,created_at')
+            ->where('survey_id', $surveyId)
+            ->order('version_no', 'desc')
+            ->select()
+            ->toArray();
+    }
+
+    public static function channels(int $surveyId, int $userId, int $teamId): array
+    {
+        self::findSurvey($surveyId, $userId, $teamId);
+
+        return Db::table('channels')
+            ->field('id,code,name,type,extra_json,created_at')
+            ->where('survey_id', $surveyId)
+            ->order('id', 'desc')
+            ->select()
+            ->toArray();
+    }
+
+    public static function createChannel(int $surveyId, array $payload, int $userId, int $teamId): array
+    {
+        self::findSurvey($surveyId, $userId, $teamId);
+        if (!AccessService::canEditSurvey($userId, $surveyId)) {
+            throw ApiException::authForbidden();
+        }
+
+        $code = trim((string) ($payload['code'] ?? ''));
+        $name = trim((string) ($payload['name'] ?? ''));
+        if ($code === '' || $name === '') {
+            throw ApiException::validation('渠道 code 与 name 不能为空', [
+                'code' => $code === '' ? ['不能为空'] : [],
+                'name' => $name === '' ? ['不能为空'] : [],
+            ]);
+        }
+
+        $id = Db::table('channels')->insertGetId([
+            'survey_id' => $surveyId,
+            'code' => $code,
+            'name' => $name,
+            'type' => (string) ($payload['type'] ?? 'link'),
+            'extra_json' => self::encode(is_array($payload['extra'] ?? null) ? $payload['extra'] : []),
+            'created_at' => self::now(),
+        ]);
+        $id = (int) $id;
+
+        $channel = Db::table('channels')->where('id', $id)->find();
+
+        return is_array($channel) ? $channel : $channel->toArray();
+    }
+
+    public static function findByShareHash(string $hash): ?array
+    {
+        $row = Db::table('surveys')
+            ->where('share_hash', $hash)
+            ->whereNull('deleted_at')
+            ->find();
+
+        return self::toArray($row);
+    }
+
+    private static function changeStatus(
+        int $surveyId,
+        int $userId,
+        int $teamId,
+        string $from,
+        string $to
+    ): array {
+        $survey = self::findSurvey($surveyId, $userId, $teamId);
+        if (!AccessService::canEditSurvey($userId, $surveyId)) {
+            throw ApiException::authForbidden();
+        }
+        if ((string) $survey['status'] !== $from) {
+            throw ApiException::surveyStateConflict('问卷当前状态不支持该操作');
+        }
+
+        Db::table('surveys')->where('id', $surveyId)->update([
+            'status' => $to,
+            'updated_at' => self::now(),
+        ]);
+
+        return self::detail($surveyId, $userId, $teamId);
+    }
+
+    private static function findSurvey(int $surveyId, int $userId, int $teamId): array
+    {
+        $row = Db::table('surveys')
+            ->where('id', $surveyId)
+            ->where('team_id', $teamId)
+            ->whereNull('deleted_at')
+            ->find();
+
+        if ($row === null) {
+            throw ApiException::authForbidden();
+        }
+
+        return self::toArray($row);
+    }
+
+    private static function syncStructured(int $surveyId, array $draft): array
+    {
+        $oldGroupIds = Db::table('question_groups')->where('survey_id', $surveyId)->column('id');
+        $oldQuestionIds = Db::table('questions')->where('survey_id', $surveyId)->column('id');
+        $oldOptionIds = Db::table('options')
+            ->whereIn('question_id', $oldQuestionIds)
+            ->column('id');
+        $oldLogicIds = Db::table('logic_rules')->where('survey_id', $surveyId)->column('id');
+
+        Db::table('logic_rules')->where('survey_id', $surveyId)->delete();
+        Db::table('options')->whereIn('id', $oldOptionIds)->delete();
+        Db::table('questions')->where('survey_id', $surveyId)->delete();
+        Db::table('question_groups')->where('survey_id', $surveyId)->delete();
+        Db::table('survey_settings')->where('survey_id', $surveyId)->delete();
+
+        foreach ($draft['groups'] as $groupIndex => &$group) {
+            $groupId = self::reuseId($group['db_id'] ?? null, $oldGroupIds);
+            if ($groupId === null) {
+                $groupId = Db::table('question_groups')->insertGetId([
+                    'survey_id' => $surveyId,
+                    'title' => $group['title'],
+                    'description' => $group['description'],
+                    'sort_order' => (int) ($group['sort_order'] ?? $groupIndex),
+                ]);
+            } else {
+                Db::table('question_groups')->insert([
+                    'id' => $groupId,
+                    'survey_id' => $surveyId,
+                    'title' => $group['title'],
+                    'description' => $group['description'],
+                    'sort_order' => (int) ($group['sort_order'] ?? $groupIndex),
+                ]);
+            }
+            $group['db_id'] = (int) $groupId;
+
+            foreach ($group['questions'] as $questionIndex => &$question) {
+                $questionId = self::reuseId($question['db_id'] ?? null, $oldQuestionIds);
+                $data = [
+                    'survey_id' => $surveyId,
+                    'group_id' => $groupId,
+                    'type' => $question['type'],
+                    'title' => $question['title'],
+                    'description' => $question['description'],
+                    'is_required' => $question['required'] ? 1 : 0,
+                    'sort_order' => (int) ($question['sort_order'] ?? $questionIndex),
+                    'settings_json' => self::encode($question['settings'] ?? []),
+                ];
+                if ($questionId === null) {
+                    $questionId = Db::table('questions')->insertGetId($data);
+                } else {
+                    Db::table('questions')->insert(array_merge(['id' => $questionId], $data));
+                }
+                $question['db_id'] = (int) $questionId;
+
+                foreach ($question['options'] as $optionIndex => &$option) {
+                    $optionId = self::reuseId($option['db_id'] ?? null, $oldOptionIds);
+                    $optionData = [
+                        'question_id' => $questionId,
+                        'code' => $option['code'],
+                        'label' => $option['label'],
+                        'sort_order' => (int) ($option['sort_order'] ?? $optionIndex),
+                        'is_exclusive' => $option['is_exclusive'] ? 1 : 0,
+                        'is_other' => $option['is_other'] ? 1 : 0,
+                        'score' => $option['score'],
+                    ];
+                    if ($optionId === null) {
+                        $optionId = Db::table('options')->insertGetId($optionData);
+                    } else {
+                        Db::table('options')->insert(array_merge(['id' => $optionId], $optionData));
+                    }
+                    $option['db_id'] = (int) $optionId;
+                }
+                unset($option);
+            }
+            unset($question);
+        }
+        unset($group);
+
+        foreach ($draft['logic'] as $index => &$rule) {
+            if (!is_array($rule)) {
+                continue;
+            }
+            $ruleId = self::reuseId($rule['db_id'] ?? null, $oldLogicIds);
+            $ruleData = [
+                'survey_id' => $surveyId,
+                'name' => $rule['name'] ?? null,
+                'priority' => (int) ($rule['priority'] ?? 100 + $index),
+                'conditions_json' => self::encode($rule['conditions'] ?? []),
+                'actions_json' => self::encode($rule['actions'] ?? []),
+                'enabled' => ($rule['enabled'] ?? true) ? 1 : 0,
+                'created_at' => self::now(),
+                'updated_at' => self::now(),
+            ];
+            if ($ruleId === null) {
+                $ruleId = Db::table('logic_rules')->insertGetId($ruleData);
+            } else {
+                Db::table('logic_rules')->insert(array_merge(['id' => $ruleId], $ruleData));
+            }
+            $rule['db_id'] = (int) $ruleId;
+        }
+        unset($rule);
+
+        self::syncSettings($surveyId, $draft['settings'] ?? []);
+
+        return $draft;
+    }
+
+    private static function syncSettings(int $surveyId, array $settings): void
+    {
+        Db::table('survey_settings')->insert([
+            'survey_id' => $surveyId,
+            'start_at' => $settings['start_at'] ?? null,
+            'end_at' => $settings['end_at'] ?? null,
+            'access_type' => (string) ($settings['access_type'] ?? 'public'),
+            'access_password' => $settings['access_password'] ?? null,
+            'captcha_enabled' => ($settings['captcha_enabled'] ?? false) ? 1 : 0,
+            'max_responses' => $settings['max_responses'] ?? null,
+            'per_ip_limit' => $settings['per_ip_limit'] ?? null,
+            'per_device_limit' => $settings['per_device_limit'] ?? null,
+            'per_user_limit' => $settings['per_user_limit'] ?? null,
+            'show_progress' => ($settings['show_progress'] ?? true) ? 1 : 0,
+            'allow_save_draft' => ($settings['allow_save_draft'] ?? true) ? 1 : 0,
+            'collect_ip' => ($settings['collect_ip'] ?? false) ? 1 : 0,
+            'allow_full_export' => ($settings['allow_full_export'] ?? false) ? 1 : 0,
+            'success_text' => $settings['success_text'] ?? null,
+            'redirect_url' => $settings['redirect_url'] ?? null,
+            'theme_json' => self::encode(is_array($settings['theme'] ?? null) ? $settings['theme'] : []),
+        ]);
+    }
+
+    private static function reuseId(mixed $candidate, array $existingIds): ?int
+    {
+        $id = (int) $candidate;
+        if ($id > 0 && in_array($id, $existingIds, true)) {
+            return $id;
+        }
+
+        return null;
+    }
+
+    private static function generateShareHash(): string
+    {
+        do {
+            $hash = bin2hex(random_bytes(6));
+        } while (Db::table('surveys')->where('share_hash', $hash)->find() !== null);
+
+        return $hash;
+    }
+
+    private static function encode(array $data): string
+    {
+        return json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    }
+
+    private static function decode(?string $json): array
+    {
+        if ($json === null || $json === '') {
+            return [];
+        }
+
+        $data = json_decode($json, true);
+        return is_array($data) ? $data : [];
+    }
+
+    private static function toArray(mixed $row): ?array
+    {
+        if ($row === null) {
+            return null;
+        }
+
+        return is_array($row) ? $row : $row->toArray();
+    }
+}
