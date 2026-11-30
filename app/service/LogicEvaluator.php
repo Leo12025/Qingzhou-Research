@@ -11,11 +11,25 @@ final class LogicEvaluator
      */
     public static function evaluate(array $snapshot, array $answers = []): array
     {
+        return self::run($snapshot, $answers);
+    }
+
+    /**
+     * 在可见性结果上附带命中规则与动作轨迹，供管理端流程预览使用。
+     */
+    public static function preview(array $snapshot, array $answers = []): array
+    {
+        return self::run($snapshot, $answers);
+    }
+
+    private static function run(array $snapshot, array $answers = []): array
+    {
         $questions = AnswerValidator::questionMap($snapshot);
         $questionCodes = array_keys($questions);
         $hiddenQuestions = [];
         $hiddenOptions = [];
         $disqualified = false;
+        $matchedRules = [];
 
         $rules = $snapshot['logic'] ?? [];
         if (!is_array($rules)) {
@@ -50,6 +64,16 @@ final class LogicEvaluator
                 continue;
             }
 
+            $matched = [
+                'index' => (int) $indexedRule['index'],
+                'label' => trim((string) ($rule['name'] ?? '')) !== ''
+                    ? (string) $rule['name']
+                    : '规则 #' . ((int) $indexedRule['index'] + 1),
+                'priority' => (int) ($rule['priority'] ?? 100),
+                'source_question_code' => strtoupper(trim((string) ($rule['source_question_code'] ?? ''))),
+                'conditions' => $conditions,
+                'actions' => [],
+            ];
             $actions = $rule['actions'] ?? [];
             if (!is_array($actions)) {
                 continue;
@@ -76,6 +100,21 @@ final class LogicEvaluator
                 $type = self::actionType($action);
                 $targets = self::actionTargets($action);
                 $source = self::sourceCode($rule, $action, $conditions);
+                if ($matched['source_question_code'] === '' && $source !== '') {
+                    $matched['source_question_code'] = $source;
+                }
+                if ($type !== '') {
+                    $matched['actions'][] = [
+                        'type' => $type,
+                        'source_question_code' => $source,
+                        'target_question_codes' => $targets['questions'],
+                        'target_option_codes' => array_map(
+                            static fn(array $option): string => $option['question_code'] . ':' . $option['option_code'],
+                            $targets['options']
+                        ),
+                        'mode' => strtolower(trim((string) ($action['mode'] ?? ''))),
+                    ];
+                }
 
                 if (in_array($type, ['jump', 'early_end', 'disqualified'], true)) {
                     $shouldStop = true;
@@ -123,6 +162,7 @@ final class LogicEvaluator
                 }
             }
 
+            $matchedRules[] = $matched;
             if ($shouldStop) {
                 break;
             }
@@ -143,12 +183,95 @@ final class LogicEvaluator
             'hidden_option_codes' => array_values(array_keys($hiddenOptions)),
             'hidden_options' => array_values($hiddenOptions),
             'disqualified' => $disqualified,
+            'matched_rules' => $matchedRules,
         ];
     }
 
     public static function hiddenQuestionCodes(array $snapshot, array $answers = []): array
     {
         return self::evaluate($snapshot, $answers)['hidden_question_codes'];
+    }
+
+    /**
+     * 从待校验答案中移除被隐藏的题目与选项，保证隐藏内容不进入权威校验和后续统计。
+     */
+    public static function filterAnswers(array $answers, array $visibility): array
+    {
+        $hiddenQuestions = array_fill_keys($visibility['hidden_question_codes'] ?? [], true);
+        $hiddenOptions = [];
+        foreach ($visibility['hidden_option_codes'] ?? [] as $key) {
+            $parts = explode(':', (string) $key, 2);
+            if (count($parts) !== 2) {
+                continue;
+            }
+            $questionCode = strtoupper(trim($parts[0]));
+            $optionCode = strtoupper(trim($parts[1]));
+            if ($questionCode !== '' && $optionCode !== '') {
+                $hiddenOptions[$questionCode][$optionCode] = true;
+            }
+        }
+
+        $filtered = [];
+        foreach ($answers as $answer) {
+            if (!is_array($answer)) {
+                $filtered[] = $answer;
+                continue;
+            }
+            $code = strtoupper(trim((string) ($answer['question_code'] ?? '')));
+            if ($code !== '' && isset($hiddenQuestions[$code])) {
+                continue;
+            }
+            $json = $answer['answer_json'] ?? [];
+            if (is_string($json)) {
+                $decoded = json_decode($json, true);
+                $json = is_array($decoded) ? $decoded : [];
+            }
+            if (!is_array($json)) {
+                $json = [];
+            }
+            $questionHidden = $hiddenOptions[$code] ?? [];
+            if ($questionHidden !== []) {
+                foreach (['option_code', 'option_id'] as $key) {
+                    if (isset($json[$key]) && isset($questionHidden[strtoupper(trim((string) $json[$key]))])) {
+                        unset($json[$key]);
+                    }
+                }
+                foreach (['option_codes', 'option_ids'] as $key) {
+                    if (is_array($json[$key] ?? null)) {
+                        $json[$key] = array_values(array_filter($json[$key], static function ($item) use ($questionHidden): bool {
+                            return !isset($questionHidden[strtoupper(trim((string) $item))]);
+                        }));
+                    }
+                }
+                foreach (['items', 'rows'] as $key) {
+                    if (!is_array($json[$key] ?? null)) {
+                        continue;
+                    }
+                    foreach ($json[$key] as $itemIndex => $item) {
+                        if (!is_array($item)) {
+                            continue;
+                        }
+                        foreach (['option_code', 'option_id', 'option_codes', 'option_ids'] as $itemKey) {
+                            if (isset($item[$itemKey]) && is_scalar($item[$itemKey])
+                                && isset($questionHidden[strtoupper(trim((string) $item[$itemKey]))])) {
+                                unset($json[$key][$itemIndex][$itemKey]);
+                            } elseif (is_array($item[$itemKey] ?? null)) {
+                                $json[$key][$itemIndex][$itemKey] = array_values(array_filter(
+                                    $item[$itemKey],
+                                    static function ($value) use ($questionHidden): bool {
+                                        return !isset($questionHidden[strtoupper(trim((string) $value))]);
+                                    }
+                                ));
+                            }
+                        }
+                    }
+                }
+                $answer['answer_json'] = $json;
+            }
+            $filtered[] = $answer;
+        }
+
+        return $filtered;
     }
 
     private static function answerMap(array $answers): array
@@ -194,8 +317,18 @@ final class LogicEvaluator
 
             return $count;
         }
+        if (isset($conditions['question_code']) || isset($conditions['code'])) {
+            return 1;
+        }
 
-        return array_filter($conditions, static fn($item): bool => is_array($item)) === [] ? 0 : count($conditions);
+        $count = 0;
+        foreach ($conditions as $item) {
+            if (is_array($item)) {
+                $count += self::conditionLeaves($item);
+            }
+        }
+
+        return $count;
     }
 
     private static function matches(mixed $conditions, array $answerMap, string $mode): bool

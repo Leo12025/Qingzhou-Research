@@ -526,20 +526,7 @@ final class AnswerService
 
         $logic = LogicEvaluator::evaluate($snapshot, array_values($contextMap));
         $hidden = $logic['hidden_question_codes'];
-        $hiddenMap = array_fill_keys($hidden, true);
-
-        $filtered = [];
-        foreach ($answers as $answer) {
-            if (!is_array($answer)) {
-                $filtered[] = $answer;
-                continue;
-            }
-            $code = strtoupper(trim((string) ($answer['question_code'] ?? '')));
-            if ($code !== '' && isset($hiddenMap[$code])) {
-                continue;
-            }
-            $filtered[] = $answer;
-        }
+        $filtered = LogicEvaluator::filterAnswers($answers, $logic);
 
         if ($hidden !== []) {
             Db::table('answers')

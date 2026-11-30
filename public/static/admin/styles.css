@@ -277,6 +277,14 @@ tr:last-child td { border-bottom: 0; }
 .logic-row .select, .logic-row .input { min-width: 0; padding-inline: 8px; }
 .logic-flow { display: grid; gap: 6px; padding: 12px; border-radius: 10px; background: #f2f5fa; }
 .logic-flow-row { color: #475467; font-size: 12px; line-height: 1.5; }
+.logic-group { display: grid; gap: 8px; padding: 10px; border-left: 3px solid #96b4ff; border-radius: 8px; background: #f7f9ff; }
+.logic-group .logic-group { margin-left: 14px; border-left-color: #c7d6ff; background: #fff; }
+.logic-group-head { display: flex; align-items: center; gap: 8px; color: #475467; font-size: 12px; }
+.logic-group-head .select { min-width: 120px; }
+.logic-sample, .logic-preview { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.logic-sample .panel-heading, .logic-preview .panel-heading { margin: 0; color: #344054; font-size: 13px; }
+.logic-sample .logic-inline { flex-wrap: wrap; }
+.logic-preview-row { color: #475467; font-size: 12px; line-height: 1.5; word-break: break-word; }
 
 /* 模板中心 */
 .template-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }

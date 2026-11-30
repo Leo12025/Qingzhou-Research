@@ -64,6 +64,7 @@ Route::group('api/v1', function () {
 
     Route::get('surveys/:id/logic/validate', 'api.v1.LogicValidation/check');
     Route::post('surveys/:id/logic/validate', 'api.v1.LogicValidation/check');
+    Route::post('surveys/:id/logic/preview', 'api.v1.LogicValidation/preview');
     Route::post('surveys/:id/answers/validate', 'api.v1.LogicValidation/answers');
     Route::post('surveys/:id/save-as-template', 'api.v1.Template/saveAsTemplate');
 

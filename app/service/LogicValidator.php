@@ -29,7 +29,13 @@ final class LogicValidator
         $hiddenTargets = [];
         $jumpTargets = [];
         $jumpEdges = [];
+        $flowEdges = [];
         $priorityTargets = [];
+
+        $questionCodes = array_keys($questions);
+        for ($i = 0, $count = count($questionCodes); $i < $count - 1; $i++) {
+            $flowEdges[$questionCodes[$i]][] = $questionCodes[$i + 1];
+        }
 
         foreach (array_values($rules) as $index => $rule) {
             $label = '规则 #' . ($index + 1);
@@ -45,6 +51,11 @@ final class LogicValidator
             $priority = (int) ($rule['priority'] ?? 100);
             $mode = strtolower((string) ($rule['match'] ?? $rule['condition_operator'] ?? 'all'));
             $conditions = self::normalizeConditions($rule['conditions'] ?? [], $mode);
+            $hasConditions = self::conditionLeafCount($conditions) > 0;
+            if ($enabled && !$hasConditions) {
+                $warnings[] = $label . ' 没有有效条件，规则不会执行';
+            }
+            $effective = $enabled && $hasConditions;
 
             foreach (self::conditionCodes($conditions) as $code) {
                 if (!isset($questions[$code])) {
@@ -99,12 +110,15 @@ final class LogicValidator
                     $errors[] = $actionLabel . ' 缺少有效选项';
                 }
 
-                if ($enabled) {
+                if ($effective) {
                     if ($type === 'hide_question' && $target !== '') {
                         $hiddenTargets[$target] = true;
                     }
                     if ($jumpLike && $target !== '' && isset($questions[$target])) {
                         $jumpEdges[$actionSource][] = $target;
+                        if (!in_array($target, $flowEdges[$actionSource] ?? [], true)) {
+                            $flowEdges[$actionSource][] = $target;
+                        }
                     }
                     self::recordPriorityConflict($priorityTargets, $priority, $type, $targets);
                 }
@@ -121,7 +135,7 @@ final class LogicValidator
                 ];
             }
 
-            if ($enabled) {
+            if ($effective) {
                 foreach ($normalizedActions as $normalizedAction) {
                     if (
                         in_array((string) $normalizedAction['type'], ['jump', 'early_end', 'disqualified'], true)
@@ -157,17 +171,71 @@ final class LogicValidator
                 $warnings[] = $jumpTarget['label'] . ' 跳转到已隐藏题目：' . $jumpTarget['target'];
             }
         }
-        foreach (self::detectCycles($jumpEdges) as $cycle) {
-            $errors[] = 'jump 存在环：' . implode(' -> ', $cycle);
+        foreach (self::detectCycles($flowEdges) as $cycle) {
+            $errors[] = 'jump 与默认流程形成环：' . implode(' -> ', $cycle);
         }
         if ($enabledCount === 0) {
             $warnings[] = '启用规则数为 0';
+        }
+
+        $alternateIncoming = [];
+        foreach ($jumpEdges as $source => $targets) {
+            foreach ($targets as $target) {
+                $alternateIncoming[$target][] = $source;
+            }
+        }
+        $bypassed = [];
+        foreach ($jumpEdges as $source => $targets) {
+            $sourceIndex = array_search((string) $source, $questionCodes, true);
+            if ($sourceIndex === false) {
+                continue;
+            }
+            foreach ($targets as $target) {
+                $targetIndex = array_search((string) $target, $questionCodes, true);
+                if ($targetIndex === false || $targetIndex <= $sourceIndex + 1) {
+                    continue;
+                }
+                for ($index = $sourceIndex + 1; $index < $targetIndex; $index++) {
+                    $skipped = $questionCodes[$index];
+                    if (isset($alternateIncoming[$skipped])) {
+                        continue;
+                    }
+                    $bypassed[$skipped] = true;
+                }
+            }
+        }
+
+        $reachable = [];
+        $start = $questionCodes[0] ?? '';
+        if ($start !== '') {
+            $queue = [$start];
+            $reachable[$start] = true;
+            while ($queue !== []) {
+                $current = array_shift($queue);
+                foreach ($flowEdges[$current] ?? [] as $next) {
+                    if (isset($reachable[$next]) || isset($bypassed[$next])) {
+                        continue;
+                    }
+                    $reachable[$next] = true;
+                    $queue[] = $next;
+                }
+            }
+        }
+        $unreachable = array_values(array_diff($questionCodes, array_keys($reachable)));
+        if ($unreachable !== []) {
+            $warnings[] = '跳转可能绕过题目：' . implode('、', $unreachable);
         }
 
         return [
             'errors' => array_values(array_unique($errors)),
             'warnings' => array_values(array_unique($warnings)),
             'normalized_rules' => $normalizedRules,
+            'path_analysis' => [
+                'reachable_question_codes' => array_keys($reachable),
+                'unreachable_question_codes' => $unreachable,
+                'jump_edges' => $jumpEdges,
+                'hide_targets' => array_keys($hiddenTargets),
+            ],
         ];
     }
 
@@ -248,6 +316,25 @@ final class LogicValidator
             'operator' => $operator,
             'value' => $item['value'] ?? $item['expected'] ?? null,
         ];
+    }
+
+    private static function conditionLeafCount(array $group): int
+    {
+        $count = 0;
+        foreach ($group['items'] ?? [] as $item) {
+            if (!is_array($item)) {
+                continue;
+            }
+            if (isset($item['items'])) {
+                $count += self::conditionLeafCount($item);
+                continue;
+            }
+            if (trim((string) ($item['question_code'] ?? '')) !== '') {
+                $count++;
+            }
+        }
+
+        return $count;
     }
 
     /**

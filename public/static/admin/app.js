@@ -2517,33 +2517,133 @@
       return list;
     }
 
+    function logicGroupItems(node) {
+      if (!node || typeof node !== 'object') return [];
+      if (Array.isArray(node.conditions)) return node.conditions;
+      if (Array.isArray(node.items)) return node.items;
+      return [];
+    }
+
+    function isLogicGroup(node) {
+      return !!node && typeof node === 'object' && !node.question_code
+        && (Array.isArray(node.conditions) || Array.isArray(node.items));
+    }
+
+    function normalizeLogicCondition(condition) {
+      var item = condition && typeof condition === 'object' ? condition : {};
+      var value = item.value;
+      if (Array.isArray(value)) value = value.join(',');
+      return {
+        question_code: toText(item.question_code || item.code).toUpperCase(),
+        operator: toText(item.operator || 'eq'),
+        value: value === undefined || value === null ? '' : toText(value)
+      };
+    }
+
+    function normalizeLogicGroup(group) {
+      var source = isLogicGroup(group) ? group : { operator: 'AND', conditions: [] };
+      var operator = toText(source.operator).toUpperCase();
+      return {
+        operator: operator === 'OR' || operator === 'ANY' ? 'OR' : 'AND',
+        conditions: logicGroupItems(source).map(function (item) {
+          return isLogicGroup(item) ? normalizeLogicGroup(item) : normalizeLogicCondition(item);
+        })
+      };
+    }
+
     function normalizeLogicRule(rule) {
       var source = rule && typeof rule === 'object' ? rule : {};
-      var conditions = Array.isArray(source.conditions) ? source.conditions.map(function (condition) {
-        var item = condition && typeof condition === 'object' ? condition : {};
-        var value = item.value;
-        if (Array.isArray(value)) value = value.join(',');
-        return {
-          question_code: toText(item.question_code || item.code).toUpperCase(),
-          operator: toText(item.operator || 'eq'),
-          value: value === undefined || value === null ? '' : toText(value)
-        };
-      }) : [];
+      var rawConditions = source.conditions;
+      var groups = [];
+      if (Array.isArray(rawConditions)) {
+        groups = [normalizeLogicGroup({ operator: 'AND', conditions: rawConditions })];
+      } else if (rawConditions && Array.isArray(rawConditions.items)) {
+        var items = rawConditions.items;
+        var hasGroupItems = items.some(isLogicGroup);
+        if (hasGroupItems) {
+          groups = items.map(function (item) {
+            return isLogicGroup(item)
+              ? normalizeLogicGroup(item)
+              : normalizeLogicGroup({ operator: rawConditions.operator || 'AND', conditions: [item] });
+          });
+        } else {
+          groups = [normalizeLogicGroup(rawConditions)];
+        }
+      } else if (Array.isArray(source.groups)) {
+        groups = source.groups.map(normalizeLogicGroup);
+      }
+      if (!groups.length) groups = [{ operator: 'AND', conditions: [] }];
+
+      var topOperator = toText(rawConditions && rawConditions.operator).toUpperCase();
       var actions = Array.isArray(source.actions) ? source.actions.map(function (action) {
         var item = action && typeof action === 'object' ? action : {};
         return {
           type: toText(item.type || 'hide_question'),
-          target_question_code: toText(item.target_question_code).toUpperCase(),
-          target_option_code: toText(item.target_option_code).toUpperCase()
+          target_question_code: toText(item.target_question_code || item.target).toUpperCase(),
+          target_option_code: toText(item.target_option_code || item.option_code).toUpperCase()
         };
       }) : [];
       return {
+        db_id: source.db_id,
+        name: toText(source.name),
+        source_question_code: toText(source.source_question_code).toUpperCase(),
         enabled: source.enabled !== false,
-        match: source.match === 'any' ? 'any' : 'all',
+        match: source.match === 'any' || topOperator === 'OR' ? 'any' : 'all',
         priority: number(source.priority, 100),
-        conditions: conditions,
+        groups: groups,
         actions: actions
       };
+    }
+
+    function logicGroupToBackend(group) {
+      var source = isLogicGroup(group) ? group : { operator: 'AND', conditions: [] };
+      return {
+        operator: source.operator === 'OR' ? 'OR' : 'AND',
+        items: logicGroupItems(source).map(function (item) {
+          return isLogicGroup(item) ? logicGroupToBackend(item) : normalizeLogicCondition(item);
+        })
+      };
+    }
+
+    function logicRuleToBackend(rule) {
+      var groups = (rule.groups || []).map(logicGroupToBackend);
+      var conditions = groups.length === 1
+        ? groups[0]
+        : { operator: rule.match === 'any' ? 'OR' : 'AND', items: groups };
+      return {
+        db_id: rule.db_id,
+        name: rule.name,
+        source_question_code: rule.source_question_code,
+        enabled: rule.enabled !== false,
+        match: rule.match === 'any' ? 'any' : 'all',
+        priority: number(rule.priority, 100),
+        conditions: conditions,
+        actions: (rule.actions || []).map(function (action) {
+          return {
+            type: action.type,
+            source_question_code: rule.source_question_code,
+            target_question_code: action.target_question_code,
+            target_option_code: action.target_option_code
+          };
+        })
+      };
+    }
+
+    function collectLogicCodes(group, output) {
+      logicGroupItems(group).forEach(function (item) {
+        if (isLogicGroup(item)) collectLogicCodes(item, output);
+        else if (item.question_code && output.indexOf(item.question_code) === -1) output.push(item.question_code);
+      });
+      return output;
+    }
+
+    function logicGroupText(group) {
+      var operator = group.operator === 'OR' ? ' 或 ' : ' 且 ';
+      var text = logicGroupItems(group).map(function (item) {
+        if (isLogicGroup(item)) return '(' + logicGroupText(item) + ')';
+        return item.question_code + ' ' + item.operator + ' ' + item.value;
+      }).filter(Boolean).join(operator);
+      return text || '无条件';
     }
 
     function openLogicModal(routeSerial) {
@@ -2588,17 +2688,67 @@
         return select;
       }
 
+      function renderConditionGroupEditor(group, onChange) {
+        var box = el('div', { class: 'logic-group' });
+        var operator = el('select', { class: 'select' });
+        [{ value: 'AND', name: '且（AND）' }, { value: 'OR', name: '或（OR）' }].forEach(function (item) {
+          var option = el('option', { value: item.value, text: item.name });
+          if (group.operator === item.value) option.selected = true;
+          operator.appendChild(option);
+        });
+        operator.addEventListener('change', function () { group.operator = operator.value; onChange(); });
+        box.appendChild(el('div', { class: 'logic-group-head' }, el('span', { text: '条件组' }), operator));
+
+        group.conditions.forEach(function (item, itemIndex) {
+          if (isLogicGroup(item)) {
+            box.appendChild(renderConditionGroupEditor(item, onChange));
+            var removeNested = el('button', { class: 'icon-button', type: 'button', text: '× 删除子组', title: '删除子条件组' });
+            removeNested.addEventListener('click', function () { group.conditions.splice(itemIndex, 1); onChange(); });
+            box.appendChild(removeNested);
+            return;
+          }
+          var op = el('select', { class: 'select' });
+          operators.forEach(function (value) {
+            var option = el('option', { value: value, text: value });
+            if (item.operator === value) option.selected = true;
+            op.appendChild(option);
+          });
+          op.addEventListener('change', function () { item.operator = op.value; renderFlow(); });
+          var valueInput = el('input', { class: 'input', type: 'text', value: item.value, placeholder: '比较值' });
+          valueInput.addEventListener('input', function () { item.value = valueInput.value; renderFlow(); });
+          var remove = el('button', { class: 'icon-button', type: 'button', text: '×', title: '删除条件' });
+          remove.addEventListener('click', function () { group.conditions.splice(itemIndex, 1); onChange(); });
+          box.appendChild(el('div', { class: 'logic-row' },
+            questionSelect(item.question_code, function (value) { item.question_code = value; onChange(); }),
+            op,
+            valueInput,
+            remove
+          ));
+        });
+
+        var addCondition = el('button', { class: 'button button--small', type: 'button', text: '+ 条件' });
+        addCondition.addEventListener('click', function () {
+          group.conditions.push({ question_code: '', operator: 'eq', value: '' });
+          onChange();
+        });
+        var addGroup = el('button', { class: 'button button--small', type: 'button', text: '+ 子条件组' });
+        addGroup.addEventListener('click', function () {
+          group.conditions.push({ operator: 'AND', conditions: [{ question_code: '', operator: 'eq', value: '' }] });
+          onChange();
+        });
+        box.appendChild(el('div', { class: 'logic-toolbar' }, addCondition, addGroup));
+        return box;
+      }
+
       function renderFlow() {
         clear(flow);
-        flow.appendChild(el('h4', { class: 'panel-heading', text: '流程预览（只读）' }));
+        flow.appendChild(el('h4', { class: 'panel-heading', text: '流程预览（静态）' }));
         if (!rules.length) {
           flow.appendChild(el('p', { class: 'field-hint', text: '暂未配置显示逻辑。' }));
           return;
         }
-        rules.forEach(function (rule, index) {
-          var conditions = rule.conditions.length
-            ? rule.conditions.map(function (condition) { return condition.question_code + ' ' + condition.operator + ' ' + condition.value; }).join(rule.match === 'any' ? ' 或 ' : ' 且 ')
-            : '无条件';
+        rules.slice().sort(function (left, right) { return number(left.priority, 100) - number(right.priority, 100); }).forEach(function (rule, index) {
+          var conditions = rule.groups.map(logicGroupText).join(rule.match === 'any' ? ' 或 ' : ' 且 ');
           var actions = rule.actions.length
             ? rule.actions.map(function (action) {
               var target = action.target_question_code + (action.target_option_code ? ':' + action.target_option_code : '');
@@ -2634,31 +2784,13 @@
           ));
 
           var conditionBox = el('div', { class: 'logic-section' }, el('h5', { text: '条件' }));
-          var addCondition = el('button', { class: 'button button--small', type: 'button', text: '+ 添加条件' });
-          addCondition.addEventListener('click', function () {
-            rule.conditions.push({ question_code: '', operator: 'eq', value: '' });
+          rule.groups.forEach(function (group) { conditionBox.appendChild(renderConditionGroupEditor(group, renderRules)); });
+          var addGroup = el('button', { class: 'button button--small', type: 'button', text: '+ 添加条件组' });
+          addGroup.addEventListener('click', function () {
+            rule.groups.push({ operator: 'AND', conditions: [{ question_code: '', operator: 'eq', value: '' }] });
             renderRules();
           });
-          conditionBox.appendChild(addCondition);
-          rule.conditions.forEach(function (condition, conditionIndex) {
-            var operator = el('select', { class: 'select' });
-            operators.forEach(function (value) {
-              var option = el('option', { value: value, text: value });
-              if (condition.operator === value) option.selected = true;
-              operator.appendChild(option);
-            });
-            operator.addEventListener('change', function () { condition.operator = operator.value; renderFlow(); });
-            var valueInput = el('input', { class: 'input', type: 'text', value: condition.value, placeholder: '比较值' });
-            valueInput.addEventListener('input', function () { condition.value = valueInput.value; renderFlow(); });
-            var removeCondition = el('button', { class: 'icon-button', type: 'button', text: '×', title: '删除条件' });
-            removeCondition.addEventListener('click', function () { rule.conditions.splice(conditionIndex, 1); renderRules(); });
-            conditionBox.appendChild(el('div', { class: 'logic-row' },
-              questionSelect(condition.question_code, function (value) { condition.question_code = value; renderRules(); }),
-              operator,
-              valueInput,
-              removeCondition
-            ));
-          });
+          conditionBox.appendChild(addGroup);
           card.appendChild(conditionBox);
 
           var actionBox = el('div', { class: 'logic-section' }, el('h5', { text: '动作' }));
@@ -2691,16 +2823,111 @@
         });
         if (!rules.length) list.appendChild(el('div', { class: 'empty', text: '暂无逻辑规则，点击“新增规则”开始配置。' }));
         renderFlow();
+        renderSampleFields();
       }
 
       addRule.addEventListener('click', function () {
         rules.push(normalizeLogicRule({ priority: rules.length * 10 + 10, conditions: [{}], actions: [{}] }));
         renderRules();
       });
-      body.appendChild(el('div', { class: 'logic-toolbar' }, addRule));
+
+      var sampleBox = el('div', { class: 'logic-sample' });
+      var previewOutput = el('div', { class: 'logic-preview' });
+      var normalizeButton = el('button', { class: 'button button--small', type: 'button', text: '校验并规范化' });
+      normalizeButton.addEventListener('click', function () {
+        editor.draft.logic = rules.map(logicRuleToBackend);
+        clear(previewOutput);
+        return validateLogic({ target: messages, applyNormalized: true }).then(function (result) {
+          if (!result.valid) return;
+          rules = (editor.draft.logic || []).map(normalizeLogicRule);
+          renderRules();
+          markDirty();
+          toast('已按服务端规则规范化', 'success');
+        });
+      });
+      var previewButton = el('button', { class: 'button button--small button--primary', type: 'button', text: '运行样例预览' });
+      previewButton.addEventListener('click', function () {
+        var answers = [];
+        Array.prototype.forEach.call(sampleBox.querySelectorAll('[data-logic-code]'), function (field) {
+          var value = toText(field.value).trim();
+          if (!value) return;
+          var question = logicQuestionList().filter(function (item) { return item.code === field.getAttribute('data-logic-code'); })[0];
+          if (question && Array.isArray(question.options) && question.options.length) {
+            answers.push({ question_code: question.code, answer_json: { option_code: value.toUpperCase() } });
+          } else {
+            answers.push({ question_code: field.getAttribute('data-logic-code'), answer_json: { text: value, value: value } });
+          }
+        });
+        var draft = clone(editor.draft);
+        draft.logic = rules.map(logicRuleToBackend);
+        clear(previewOutput);
+        previewOutput.appendChild(el('p', { class: 'field-hint', text: '正在计算样例路径…' }));
+        return api('/api/v1/surveys/' + editor.id + '/logic/preview', {
+          method: 'POST',
+          body: { draft: draft, answers: answers }
+        }).then(function (payload) {
+          var result = payload || {};
+          var logic = result.logic || {};
+          var evaluation = result.evaluation || {};
+          renderLogicMessages(messages, logic.errors || [], logic.warnings || []);
+          clear(previewOutput);
+          previewOutput.appendChild(el('h4', { class: 'panel-heading', text: '样例命中预览' }));
+          var matchedRules = evaluation.matched_rules || [];
+          var matched = matchedRules.map(function (rule) { return rule.label; });
+          previewOutput.appendChild(el('div', { class: 'logic-preview-row', text: '命中规则：' + (matched.length ? matched.join('、') : '无') }));
+          var traces = matchedRules.map(function (rule) {
+            var actions = (rule.actions || []).map(function (action) {
+              var targets = (action.target_question_codes || []).slice();
+              (action.target_option_codes || []).forEach(function (item) { targets.push(item); });
+              return action.type + (targets.length ? '→' + targets.join(',') : '');
+            });
+            return rule.label + (actions.length ? '（' + actions.join('；') + '）' : '');
+          });
+          previewOutput.appendChild(el('div', { class: 'logic-preview-row', text: '命中路径：' + (traces.length ? traces.join('；') : '无') }));
+          previewOutput.appendChild(el('div', { class: 'logic-preview-row', text: '可见题：' + (evaluation.visible_question_codes || []).join('、') }));
+          previewOutput.appendChild(el('div', { class: 'logic-preview-row', text: '隐藏题：' + (evaluation.hidden_question_codes || []).join('、') }));
+          previewOutput.appendChild(el('div', { class: 'logic-preview-row', text: '隐藏选项：' + (evaluation.hidden_option_codes || []).join('、') }));
+          previewOutput.appendChild(el('div', { class: 'logic-preview-row', text: '潜在不可达：' + (((logic.path_analysis || {}).unreachable_question_codes || []).join('、') || '无') }));
+          previewOutput.appendChild(el('div', { class: 'logic-preview-row', text: '结果：' + (evaluation.disqualified ? '不合格结束' : '继续作答') }));
+        }).catch(function (error) {
+          clear(previewOutput);
+          previewOutput.appendChild(el('div', { class: 'form-error', text: errorMessage(error) }));
+        });
+      });
+
+      function renderSampleFields() {
+        clear(sampleBox);
+        var codes = [];
+        rules.forEach(function (rule) {
+          rule.groups.forEach(function (group) { collectLogicCodes(group, codes); });
+        });
+        sampleBox.appendChild(el('h4', { class: 'panel-heading', text: '样例答案（用于预览命中路径）' }));
+        if (!codes.length) {
+          sampleBox.appendChild(el('p', { class: 'field-hint', text: '配置条件后可在此时填入样例答案。' }));
+          return;
+        }
+        codes.forEach(function (code) {
+          var question = logicQuestionList().filter(function (item) { return item.code === code; })[0];
+          var field;
+          var options = question && Array.isArray(question.options) ? question.options : [];
+          if (options.length) {
+            field = el('select', { class: 'select', 'data-logic-code': code });
+            field.appendChild(el('option', { value: '', text: '未作答' }));
+            options.forEach(function (option) { field.appendChild(el('option', { value: option.code, text: option.code + ' · ' + (option.label || '') })); });
+          } else {
+            field = el('input', { class: 'input', type: 'text', 'data-logic-code': code, placeholder: '样例值' });
+          }
+          sampleBox.appendChild(el('label', { class: 'logic-inline' }, code + '：', field));
+        });
+      }
+
+      body.appendChild(el('div', { class: 'logic-toolbar' }, addRule, normalizeButton, previewButton));
       body.appendChild(list);
       body.appendChild(messages);
       body.appendChild(flow);
+      body.appendChild(sampleBox);
+      body.appendChild(previewOutput);
+      renderSampleFields();
       renderRules();
 
       openModal({
@@ -2714,7 +2941,7 @@
             className: 'button button--primary',
             onClick: function () {
               if (routeSerial !== state.routeSerial) return false;
-              editor.draft.logic = rules.map(normalizeLogicRule);
+              editor.draft.logic = rules.map(logicRuleToBackend);
               return validateLogic({ target: messages, applyNormalized: true }).then(function (result) {
                 if (!result.valid || routeSerial !== state.routeSerial) return false;
                 markDirty();
