@@ -121,6 +121,354 @@
     while (node && node.firstChild) node.removeChild(node.firstChild);
   }
 
+  var RICH_TAGS = {
+    p: 1, strong: 1, b: 1, em: 1, u: 1, span: 1, a: 1, ul: 1, ol: 1,
+    li: 1, br: 1, h3: 1, h4: 1, h5: 1, blockquote: 1, img: 1
+  };
+  var RICH_ALIASES = { b: 'strong', i: 'em', div: 'p', font: 'span' };
+
+  function escapeHtml(value) {
+    return toText(value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function safeToken(value) {
+    return /^[A-Za-z0-9_-]+$/.test(toText(value)) ? toText(value) : '';
+  }
+
+  function safeLink(value) {
+    var text = toText(value).trim();
+    if (!text) return '';
+    try {
+      var url = new URL(text, window.location.href);
+      if (url.protocol === 'http:' || url.protocol === 'https:') return url.href;
+    } catch (error) { /* 非法链接忽略 */ }
+    return '';
+  }
+
+  function safeImageSrc(value) {
+    var text = toText(value).trim();
+    if (!text) return '';
+    try {
+      var url = new URL(text, window.location.href);
+      if ((url.protocol === 'http:' || url.protocol === 'https:') && url.origin === window.location.origin) return url.href;
+    } catch (error) { /* 非法图片地址忽略 */ }
+    return '';
+  }
+
+  function appendSanitizedRichNode(source, target) {
+    if (!source || !target) return;
+    if (source.nodeType === 3) {
+      target.appendChild(document.createTextNode(source.nodeValue || ''));
+      return;
+    }
+    if (source.nodeType !== 1) return;
+    var rawTag = toText(source.tagName).toLowerCase();
+    if (rawTag === 'script' || rawTag === 'iframe' || rawTag === 'object' || rawTag === 'embed' || rawTag === 'style') return;
+    var tag = RICH_ALIASES[rawTag] || rawTag;
+    if (!RICH_TAGS[tag]) {
+      Array.prototype.forEach.call(source.childNodes, function (child) { appendSanitizedRichNode(child, target); });
+      return;
+    }
+    var node = document.createElement(tag);
+    if (tag === 'a') {
+      var href = safeLink(source.getAttribute('href'));
+      if (href) node.setAttribute('href', href);
+    }
+    if (tag === 'img') {
+      var attachmentId = safeToken(source.getAttribute('data-attachment-id'));
+      var src = safeImageSrc(source.getAttribute('src'));
+      if (attachmentId) {
+        node.setAttribute('data-attachment-id', attachmentId);
+        node.className = 'rich-image';
+      }
+      if (src) node.setAttribute('src', src);
+      else if (attachmentId && state.token) {
+        api('/api/v1/attachments/' + encodeURIComponent(attachmentId) + '/signed-url').then(function (data) {
+          if (!node.parentNode || !data || !safeImageSrc(data.url)) return;
+          node.setAttribute('src', data.url);
+        }).catch(function () { /* 签名地址不可用时保留占位 */ });
+      }
+      node.setAttribute('alt', toText(source.getAttribute('alt')));
+    }
+    target.appendChild(node);
+    if (tag === 'br' || tag === 'img') return;
+    Array.prototype.forEach.call(source.childNodes, function (child) { appendSanitizedRichNode(child, node); });
+  }
+
+  function parseRichHtml(html) {
+    var fragment = document.createDocumentFragment();
+    if (typeof DOMParser === 'undefined') {
+      fragment.appendChild(document.createTextNode(toText(html)));
+      return fragment;
+    }
+    var doc = new DOMParser().parseFromString(toText(html), 'text/html');
+    var body = doc && doc.body ? doc.body : null;
+    if (body) Array.prototype.forEach.call(body.childNodes, function (child) { appendSanitizedRichNode(child, fragment); });
+    return fragment;
+  }
+
+  function renderRichInto(container, html, fallback) {
+    if (!container) return container;
+    clear(container);
+    var fragment = parseRichHtml(html);
+    if (!fragment.firstChild && fallback) fragment.appendChild(document.createTextNode(toText(fallback)));
+    container.appendChild(fragment);
+    return container;
+  }
+
+  function serializeRichNode(node) {
+    if (!node) return '';
+    if (node.nodeType === 3) return escapeHtml(node.nodeValue || '');
+    if (node.nodeType !== 1) return '';
+    var rawTag = toText(node.tagName).toLowerCase();
+    if (rawTag === 'script' || rawTag === 'iframe' || rawTag === 'object' || rawTag === 'embed' || rawTag === 'style') return '';
+    var tag = RICH_ALIASES[rawTag] || rawTag;
+    var style = toText(node.getAttribute('style')).toLowerCase();
+    if (tag === 'span') {
+      if (/text-decoration[^;]*underline/.test(style)) tag = 'u';
+      else if (/font-weight\s*:\s*(bold|[6-9]00)/.test(style)) tag = 'strong';
+      else if (/font-style\s*:\s*italic/.test(style)) tag = 'em';
+    }
+    var children = Array.prototype.map.call(node.childNodes, serializeRichNode).join('');
+    if (!RICH_TAGS[tag]) return children;
+    var attrs = '';
+    if (tag === 'a') {
+      var href = safeLink(node.getAttribute('href'));
+      if (href) attrs += ' href="' + escapeHtml(href) + '"';
+    }
+    if (tag === 'img') {
+      var attachmentId = safeToken(node.getAttribute('data-attachment-id'));
+      var src = safeImageSrc(node.getAttribute('src'));
+      if (attachmentId) attrs += ' data-attachment-id="' + escapeHtml(attachmentId) + '"';
+      if (src) attrs += ' src="' + escapeHtml(src) + '"';
+      attrs += ' alt="' + escapeHtml(node.getAttribute('alt') || '') + '"';
+      return '<img' + attrs + '>';
+    }
+    if (tag === 'br') return '<br>';
+    return '<' + tag + attrs + '>' + children + '</' + tag + '>';
+  }
+
+  function getRichHtml(editable) {
+    if (!editable) return '';
+    return Array.prototype.map.call(editable.childNodes, serializeRichNode).join('');
+  }
+
+  function setRichContent(editable, html) {
+    if (!editable) return;
+    clear(editable);
+    editable.appendChild(parseRichHtml(html));
+  }
+
+  function toDatetimeLocal(value) {
+    var text = toText(value);
+    if (!text) return '';
+    return text.replace(' ', 'T').slice(0, 16);
+  }
+
+  function fromDatetimeLocal(value) {
+    var text = toText(value);
+    if (!text) return '';
+    return text.replace('T', ' ') + (text.length === 16 ? ':00' : '');
+  }
+
+  function openImageUpload(options) {
+    var opts = options || {};
+    var errorNode = el('div', { class: 'form-error' });
+    var fileInput = el('input', { class: 'input', type: 'file', accept: 'image/*' });
+    var body = el('div', { class: 'modal-form' },
+      el('p', { class: 'field-hint', text: '仅支持平台内图片，单张不超过 10MB。' }),
+      el('div', { class: 'field' }, el('label', { text: '选择图片' }), fileInput),
+      errorNode
+    );
+    openModal({
+      title: '插入图片',
+      body: body,
+      confirmText: '上传并插入',
+      onConfirm: function () {
+        clear(errorNode);
+        var file = fileInput.files && fileInput.files[0] ? fileInput.files[0] : null;
+        if (!file) {
+          errorNode.appendChild(el('div', { class: 'form-error', text: '请选择图片文件' }));
+          return false;
+        }
+        if (file.type.indexOf('image/') !== 0 || number(file.size, 0) > 10 * 1024 * 1024) {
+          errorNode.appendChild(el('div', { class: 'form-error', text: '图片格式不支持或超过 10MB' }));
+          return false;
+        }
+        var signBody = {
+          owner_type: opts.ownerType || 'survey',
+          original_name: file.name,
+          mime_type: file.type,
+          size: file.size
+        };
+        if (opts.ownerId !== undefined && opts.ownerId !== null) signBody.owner_id = opts.ownerId;
+        return api('/api/v1/uploads/sign', { method: 'POST', body: signBody }).then(function (sign) {
+          if (opts.serial !== undefined && opts.serial !== state.routeSerial) return null;
+          var credential = sign || {};
+          if (!credential.key || !credential.token) throw new Error('上传凭证无效');
+          var form = new FormData();
+          form.append('key', toText(credential.key));
+          form.append('token', toText(credential.token));
+          form.append('file', file, file.name);
+          return api('/api/v1/uploads/callback', { method: 'POST', body: form });
+        }).then(function (result) {
+          if (opts.serial !== undefined && opts.serial !== state.routeSerial) return false;
+          if (!result || !result.id || !result.url) throw new Error('上传结果无效');
+          if (typeof opts.onInsert === 'function') {
+            opts.onInsert(el('img', {
+              src: result.url,
+              'data-attachment-id': result.id,
+              alt: toText(file.name)
+            }));
+          }
+          toast('图片已插入', 'success');
+        }).catch(function (error) {
+          if (opts.serial !== undefined && opts.serial !== state.routeSerial) return false;
+          clear(errorNode);
+          errorNode.appendChild(el('div', { class: 'form-error', text: errorMessage(error) }));
+          throw error;
+        });
+      }
+    });
+  }
+
+  function createRichField(options) {
+    var opts = options || {};
+    var editable = el('div', {
+      class: 'rich-editor',
+      contenteditable: 'true',
+      role: 'textbox',
+      'aria-label': opts.label || '富文本'
+    });
+    setRichContent(editable, opts.value);
+    var toolbar = el('div', { class: 'rich-toolbar' });
+    var savedRange = null;
+
+    function commit() {
+      if (typeof opts.onChange === 'function') opts.onChange(getRichHtml(editable));
+    }
+
+    function saveSelection() {
+      var selection = window.getSelection ? window.getSelection() : null;
+      if (selection && selection.rangeCount && editable.contains(selection.anchorNode)) {
+        savedRange = selection.getRangeAt(0).cloneRange();
+      }
+    }
+
+    function restoreSelection() {
+      editable.focus();
+      if (!savedRange) return;
+      try {
+        var selection = window.getSelection ? window.getSelection() : null;
+        if (selection) {
+          selection.removeAllRanges();
+          selection.addRange(savedRange);
+        }
+      } catch (error) { savedRange = null; }
+    }
+
+    function runCommand(name, value) {
+      restoreSelection();
+      document.execCommand(name, false, value || null);
+      saveSelection();
+      commit();
+    }
+
+    [
+      { label: 'B', title: '加粗', command: 'bold', className: 'rich-button--bold' },
+      { label: 'I', title: '斜体', command: 'italic', className: 'rich-button--italic' },
+      { label: 'U', title: '下划线', command: 'underline', className: 'rich-button--underline' },
+      { label: '• 列表', title: '项目列表', command: 'insertUnorderedList' }
+    ].forEach(function (item) {
+      var button = el('button', {
+        class: 'rich-button ' + item.className,
+        type: 'button',
+        text: item.label,
+        title: item.title
+      });
+      button.addEventListener('mousedown', function (event) { event.preventDefault(); });
+      button.addEventListener('click', function () { runCommand(item.command); });
+      toolbar.appendChild(button);
+    });
+
+    var linkButton = el('button', { class: 'rich-button', type: 'button', text: '链接', title: '插入链接' });
+    linkButton.addEventListener('mousedown', function (event) { event.preventDefault(); });
+    linkButton.addEventListener('click', function () {
+      saveSelection();
+      var input = el('input', { class: 'input', type: 'url', placeholder: 'https://example.com' });
+      openModal({
+        title: '插入链接',
+        body: el('div', { class: 'field' }, el('label', { text: '链接地址' }), input),
+        confirmText: '插入',
+        onConfirm: function () {
+          var href = safeLink(input.value);
+          if (!href) { toast('请输入有效的 http/https 链接', 'warning'); return false; }
+          runCommand('createLink', href);
+        }
+      });
+    });
+    toolbar.appendChild(linkButton);
+
+    var imageButton = el('button', { class: 'rich-button', type: 'button', text: '图片', title: '插入图片' });
+    imageButton.addEventListener('mousedown', function (event) { event.preventDefault(); });
+    imageButton.addEventListener('click', function () {
+      saveSelection();
+      openImageUpload({
+        ownerType: opts.ownerType || 'survey',
+        ownerId: opts.ownerId,
+        serial: opts.serial,
+        onInsert: function (imageNode) {
+          restoreSelection();
+          var range = savedRange;
+          try {
+            var selection = window.getSelection ? window.getSelection() : null;
+            if (selection && selection.rangeCount) range = selection.getRangeAt(0);
+          } catch (error) { /* 使用已保存选区 */ }
+          if (range && range.commonAncestorContainer && editable.contains(range.commonAncestorContainer)) {
+            range.deleteContents();
+            range.insertNode(imageNode);
+            range.setStartAfter(imageNode);
+            range.collapse(true);
+          } else {
+            editable.appendChild(imageNode);
+          }
+          savedRange = null;
+          commit();
+        }
+      });
+    });
+    toolbar.appendChild(imageButton);
+
+    editable.addEventListener('input', commit);
+    editable.addEventListener('keyup', saveSelection);
+    editable.addEventListener('mouseup', saveSelection);
+
+    return el('div', { class: 'rich-field' }, toolbar, editable);
+  }
+
+  function closestByClass(node, className) {
+    var current = node;
+    while (current && current !== document) {
+      if (current.classList && current.classList.contains(className)) return current;
+      current = current.parentNode;
+    }
+    return null;
+  }
+
+  function parseDragPayload(event) {
+    try {
+      var raw = event.dataTransfer && event.dataTransfer.getData('text/plain');
+      var payload = raw ? JSON.parse(raw) : null;
+      return payload && typeof payload === 'object' ? payload : null;
+    } catch (error) {
+      return null;
+    }
+  }
+
   function uuid() {
     if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
     return 'idem-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
@@ -189,8 +537,12 @@
     var body = opts.body;
 
     if (body !== undefined && body !== null) {
-      headers['Content-Type'] = 'application/json';
-      body = JSON.stringify(body);
+      if (typeof FormData !== 'undefined' && body instanceof FormData) {
+        // 浏览器自动设置 multipart boundary，这里不能覆盖 Content-Type。
+      } else {
+        headers['Content-Type'] = 'application/json';
+        body = JSON.stringify(body);
+      }
     }
 
     if (path.indexOf('/api/v1/') === 0 && state.token) {
@@ -459,6 +811,7 @@
     if (!parts.length || parts[0] === 'overview') return { key: 'overview', title: '概览' };
     if (parts[0] === 'surveys') return { key: 'surveys', title: '问卷管理' };
     if (parts[0] === 'approvals') return { key: 'approvals', title: '审批中心' };
+    if (parts[0] === 'templates') return { key: 'templates', title: '模板中心' };
     if (parts[0] === 'survey' && parts[2] === 'edit') return { key: 'edit', id: parts[1], title: '编辑问卷' };
     if (parts[0] === 'survey' && parts[2] === 'stats') return { key: 'stats', id: parts[1], title: '问卷统计' };
     if (parts[0] === 'survey' && parts[2] === 'channels') return { key: 'channels', id: parts[1], title: '渠道与分享' };
@@ -519,7 +872,8 @@
     [
       { key: 'overview', hash: '#/overview', label: '数据概览' },
       { key: 'surveys', hash: '#/surveys', label: '问卷管理' },
-      { key: 'approvals', hash: '#/approvals', label: '审批中心' }
+      { key: 'approvals', hash: '#/approvals', label: '审批中心' },
+      { key: 'templates', hash: '#/templates', label: '模板中心' }
     ].forEach(function (item) {
       var link = el('button', {
         type: 'button',
@@ -599,6 +953,7 @@
       else if (route.key === 'stats') renderStats(content, route.id, serial);
       else if (route.key === 'channels') renderChannels(content, route.id, serial);
       else if (route.key === 'approvals') renderApprovals(content, serial);
+      else if (route.key === 'templates') renderTemplates(content, serial);
     }).catch(function (error) {
       if (serial !== state.routeSerial) return;
       clear(content);
@@ -988,6 +1343,135 @@
     load();
   }
 
+  function templateDraft(item) {
+    var source = item && item.draft;
+    if (typeof source === 'string') {
+      try { source = JSON.parse(source); } catch (error) { source = null; }
+    }
+    return normalizeDraft(source);
+  }
+
+  function renderTemplates(content, serial) {
+    var stateFilters = { category: '', keyword: '' };
+    var toolbar = el('div', { class: 'toolbar' });
+    var category = el('select', { class: 'select' });
+    var keyword = el('input', { class: 'input', type: 'search', placeholder: '搜索模板名称或说明', value: '' });
+    var filterButton = el('button', { class: 'button button--primary', type: 'button', text: '筛选' });
+    var resultHost = el('div');
+    var categories = ['', 'satisfaction', 'nps', 'employee', 'market', 'custom'];
+    var categoryLabels = {
+      '': '全部分类', satisfaction: '满意度', nps: 'NPS', employee: '员工调研', market: '市场研究', custom: '自定义'
+    };
+
+    categories.forEach(function (value) {
+      category.appendChild(el('option', { value: value, text: categoryLabels[value] || value }));
+    });
+    toolbar.appendChild(el('div', { class: 'field' }, el('label', { text: '分类' }), category));
+    toolbar.appendChild(el('div', { class: 'field field--grow' }, el('label', { text: '关键词' }), keyword));
+    toolbar.appendChild(el('div', { class: 'toolbar-actions' }, filterButton));
+    content.appendChild(toolbar);
+    content.appendChild(resultHost);
+
+    function load() {
+      if (serial !== state.routeSerial) return;
+      clear(resultHost);
+      resultHost.appendChild(loadingNode());
+      var query = new URLSearchParams({ category: stateFilters.category, keyword: stateFilters.keyword });
+      api('/api/v1/templates?' + query.toString()).then(function (data) {
+        if (serial !== state.routeSerial) return;
+        clear(resultHost);
+        var items = Array.isArray(data) ? data : (data && Array.isArray(data.items) ? data.items : []);
+        if (!items.length) {
+          resultHost.appendChild(el('div', { class: 'empty' },
+            el('strong', { text: '暂无模板' }),
+            el('p', { text: '可以调整筛选条件，或在编辑器中把问卷存为模板。' })
+          ));
+          return;
+        }
+        var grid = el('div', { class: 'template-grid' });
+        items.forEach(function (item) { grid.appendChild(renderTemplateCard(item)); });
+        resultHost.appendChild(grid);
+      }).catch(function (error) {
+        if (serial !== state.routeSerial) return;
+        clear(resultHost);
+        resultHost.appendChild(pageError(error, load));
+      });
+    }
+
+    function renderTemplateCard(item) {
+      var draft = templateDraft(item);
+      var preview = el('div', { class: 'template-card-preview' },
+        el('h4', {}, renderRichInto(el('span'), draft.title, toText(item.name) || '未命名模板')),
+        el('p', {}, renderRichInto(el('span'), draft.description, '暂无模板说明'))
+      );
+      draft.groups.slice(0, 1).forEach(function (group) {
+        group.questions.slice(0, 3).forEach(function (question) {
+          preview.appendChild(el('div', { class: 'template-question' }, renderRichInto(el('span'), question.title, '未命名题目')));
+        });
+      });
+
+      var useButton = el('button', { class: 'button button--small button--primary', type: 'button', text: '使用模板' });
+      useButton.addEventListener('click', function () {
+        confirmModal('使用模板', '将基于「' + (toText(item.name) || '该模板') + '」创建一份新问卷，确定继续吗？', function () {
+          return api('/api/v1/templates/' + encodeURIComponent(item.id) + '/create-survey', { method: 'POST' }).then(function (survey) {
+            if (serial !== state.routeSerial) return false;
+            toast('问卷已从模板创建', 'success');
+            navigate('#/survey/' + survey.id + '/edit');
+          });
+        });
+      });
+      var previewButton = el('button', { class: 'button button--small', type: 'button', text: '预览' });
+      previewButton.addEventListener('click', function () {
+        var body = el('div', { class: 'template-preview' }, preview.cloneNode(true));
+        openModal({ title: toText(item.name) || '模板预览', body: body, wide: true });
+      });
+      var actions = el('div', { class: 'template-card-actions' }, previewButton, useButton);
+
+      var custom = item.is_builtin === false || item.is_public === false || item.category === 'custom';
+      if (custom) {
+        var remove = el('button', { class: 'button button--small button--danger', type: 'button', text: '删除' });
+        remove.addEventListener('click', function () {
+          confirmModal('删除模板', '确定删除该模板吗？', function () {
+            return api('/api/v1/templates/' + encodeURIComponent(item.id), { method: 'DELETE' }).then(function () {
+              if (serial !== state.routeSerial) return false;
+              toast('模板已删除', 'success');
+              load();
+            });
+          }, true);
+        });
+        actions.appendChild(remove);
+      }
+
+      return el('div', { class: 'template-card' },
+        el('div', { class: 'template-card-head' },
+          el('strong', { text: toText(item.name) || '未命名模板' }),
+          el('span', { class: 'badge badge--P1', text: item.category ? toText(item.category) : '通用' })
+        ),
+        el('p', { class: 'template-card-meta', text: surveyTypeText(item.type) + ' · ' + (custom ? '自定义' : (item.is_public === false ? '私有' : '内置')) }),
+        preview,
+        actions
+      );
+    }
+
+    category.addEventListener('change', function () {
+      stateFilters.category = category.value;
+      load();
+    });
+    filterButton.addEventListener('click', function () {
+      stateFilters.keyword = keyword.value.trim();
+      load();
+    });
+    keyword.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        stateFilters.keyword = keyword.value.trim();
+        load();
+      }
+    });
+
+    load();
+  }
+
   function openCreateSurvey() {
     var errorNode = el('div', { class: 'form-error' });
     var title = el('input', { class: 'input', placeholder: '例如：2026 用户满意度调研' });
@@ -1075,7 +1559,7 @@
     api('/api/v1/surveys/' + id).then(function (survey) {
       if (serial !== state.routeSerial) return;
       clear(content);
-      setupEditor(content, survey || {});
+      setupEditor(content, survey || {}, serial);
     }).catch(function (error) {
       if (serial !== state.routeSerial) return;
       clear(content);
@@ -1083,11 +1567,12 @@
     });
   }
 
-  function setupEditor(content, survey) {
+  function setupEditor(content, survey, serial) {
     var draft = normalizeDraft(survey.draft || survey);
     var revision = number(survey.draft_version_no !== undefined ? survey.draft_version_no : survey.revision, 0);
     var editor = {
       id: survey.id,
+      serial: serial,
       survey: survey,
       draft: draft,
       revision: revision,
@@ -1095,6 +1580,7 @@
       saving: false,
       saveTimer: null,
       selectedCode: null,
+      drag: null,
       panels: {}
     };
     state.editor = editor;
@@ -1110,18 +1596,42 @@
     });
     var preview = el('button', { class: 'button', type: 'button', text: '预览' });
     preview.addEventListener('click', openPreview);
+    var logicButton = el('button', { class: 'button', type: 'button', text: '显示逻辑' });
+    logicButton.addEventListener('click', function () { openLogicModal(serial); });
+    var saveTemplate = el('button', { class: 'button', type: 'button', text: '存为模板' });
+    saveTemplate.addEventListener('click', function () { openSaveAsTemplate(serial); });
     var save = el('button', { class: 'button', type: 'button', text: '保存草稿' });
-    save.addEventListener('click', function () { performSave().catch(noop); });
+    save.addEventListener('click', function () {
+      validateLogic({ display: true }).then(function (result) {
+        if (editor.serial !== state.routeSerial || !result.valid) return null;
+        return performSave({ skipLogicValidation: true });
+      }).catch(noop);
+    });
     var publish = el('button', { class: 'button button--primary', type: 'button', text: '发布' });
-    publish.addEventListener('click', function () { flushSave().then(function (ok) { if (!ok) return; return runSurveyAction('publish', '发布') .then(function () { navigate('#/surveys'); }); }).catch(function (error) { showError(error); }); });
+    publish.addEventListener('click', function () {
+      validateLogic({ display: true }).then(function (result) {
+        if (editor.serial !== state.routeSerial || !result.valid) return false;
+        return flushSave({ skipLogicValidation: true }).then(function (ok) {
+          if (editor.serial !== state.routeSerial || !ok) return false;
+          return runSurveyAction('publish', '发布').then(function () { navigate('#/surveys'); });
+        });
+      }).catch(function (error) { showError(error); });
+    });
     var approval = el('button', { class: 'button', type: 'button', text: '提交审批' });
-    approval.addEventListener('click', function () { flushSave().then(function (ok) { if (!ok) return; return runSurveyAction('approval', '提交审批').then(function () { navigate('#/approvals'); }); }).catch(function (error) { showError(error); }); });
+    approval.addEventListener('click', function () {
+      flushSave().then(function (ok) {
+        if (editor.serial !== state.routeSerial || !ok) return false;
+        return runSurveyAction('approval', '提交审批').then(function () { navigate('#/approvals'); });
+      }).catch(function (error) { showError(error); });
+    });
     var back = el('button', { class: 'button button--ghost', type: 'button', text: '返回列表' });
     back.addEventListener('click', function () { navigate('#/surveys'); });
     top.appendChild(titleInput);
     top.appendChild(statusNode);
     top.appendChild(back);
     top.appendChild(preview);
+    top.appendChild(logicButton);
+    top.appendChild(saveTemplate);
     top.appendChild(save);
     top.appendChild(approval);
     top.appendChild(publish);
@@ -1164,7 +1674,41 @@
       editor.revision = next !== undefined ? number(next, editor.revision + 1) : editor.revision + 1;
     }
 
-    function performSave(options) {
+    function validateLogic(options) {
+      var opts = options || {};
+      if (editor.serial !== state.routeSerial) return Promise.resolve({ valid: false, errors: ['页面已切换'], warnings: [] });
+      return api('/api/v1/surveys/' + editor.id + '/logic/validate', {
+        method: 'POST',
+        body: { draft: editor.draft }
+      }).then(function (result) {
+        if (editor.serial !== state.routeSerial) return { valid: false, errors: ['页面已切换'], warnings: [] };
+        var payload = result || {};
+        var errors = Array.isArray(payload.errors) ? payload.errors.map(toText) : [];
+        var warnings = Array.isArray(payload.warnings) ? payload.warnings.map(toText) : [];
+        if (opts.applyNormalized && Array.isArray(payload.normalized_rules)) editor.draft.logic = payload.normalized_rules;
+        if (opts.target) renderLogicMessages(opts.target, errors, warnings);
+        if (errors.length) {
+          statusNode.textContent = '逻辑校验未通过';
+          toast('逻辑校验未通过：' + errors.slice(0, 2).join('；'), 'error');
+        } else if (warnings.length && !opts.target) {
+          toast('逻辑提示：' + warnings.slice(0, 2).join('；'), 'warning');
+        }
+        return { valid: errors.length === 0, errors: errors, warnings: warnings };
+      }).catch(function (error) {
+        if (editor.serial !== state.routeSerial) return { valid: false, errors: ['页面已切换'], warnings: [] };
+        showError(error);
+        return { valid: false, errors: [errorMessage(error)], warnings: [] };
+      });
+    }
+
+    function renderLogicMessages(target, errors, warnings) {
+      if (!target) return;
+      clear(target);
+      errors.forEach(function (message) { target.appendChild(el('div', { class: 'form-error', text: message })); });
+      warnings.forEach(function (message) { target.appendChild(el('div', { class: 'logic-warning', text: message })); });
+    }
+
+    function saveDraftNow(options) {
       if (editor.saving) return Promise.resolve(null);
       editor.saving = true;
       statusNode.textContent = '保存中…';
@@ -1188,9 +1732,18 @@
       });
     }
 
-    function flushSave() {
+    function performSave(options) {
+      var opts = options || {};
+      if (opts.skipLogicValidation) return saveDraftNow(opts);
+      return validateLogic().then(function (result) {
+        if (!result.valid) return null;
+        return saveDraftNow(opts);
+      });
+    }
+
+    function flushSave(options) {
       if (!editor.dirty) return Promise.resolve(true);
-      return performSave().then(function () { return true; }).catch(function () { return false; });
+      return performSave(options).then(function (data) { return data !== null; }).catch(function () { return false; });
     }
 
     function openConflictModal() {
@@ -1207,6 +1760,7 @@
             label: '使用服务端版本',
             onClick: function () {
               return api('/api/v1/surveys/' + editor.id).then(function (survey) {
+                if (editor.serial !== state.routeSerial) return false;
                 editor.draft = normalizeDraft(survey.draft || survey);
                 editor.revision = number(survey.draft_version_no !== undefined ? survey.draft_version_no : survey.revision, 0);
                 editor.selectedCode = null;
@@ -1221,10 +1775,12 @@
             label: '覆盖服务端版本',
             className: 'button button--danger',
             onClick: function () {
+              if (editor.serial !== state.routeSerial) return false;
               return api('/api/v1/surveys/' + editor.id + '/draft', {
                 method: 'PUT',
                 body: { revision: 0, draft: editor.draft }
               }).then(function (data) {
+                if (editor.serial !== state.routeSerial) return false;
                 saveRevision(data);
                 markSaved();
                 toast('已覆盖服务端版本', 'success');
@@ -1241,6 +1797,49 @@
       });
     }
 
+    function setDragPayload(event, payload, node) {
+      if (!event || !event.dataTransfer) return;
+      event.dataTransfer.setData('text/plain', JSON.stringify(payload));
+      event.dataTransfer.effectAllowed = 'move';
+      editor.drag = payload;
+      if (node) node.classList.add('is-dragging');
+    }
+
+    function clearDragMarkers() {
+      editor.drag = null;
+      var nodes = canvas.querySelectorAll('.is-dragging, .drag-over, .drop-before, .drop-after');
+      Array.prototype.forEach.call(nodes, function (node) {
+        node.classList.remove('is-dragging', 'drag-over', 'drop-before', 'drop-after');
+      });
+    }
+
+    function moveDraggedQuestion(sourceGroupIndex, sourceQuestionIndex, targetGroupIndex, targetQuestionIndex, insertAfter) {
+      var groups = editor.draft.groups;
+      var sourceGroup = groups[sourceGroupIndex];
+      var targetGroup = groups[targetGroupIndex];
+      if (!sourceGroup || !targetGroup || !sourceGroup.questions[sourceQuestionIndex]) return;
+      var question = sourceGroup.questions.splice(sourceQuestionIndex, 1)[0];
+      var insertIndex = targetQuestionIndex === null || targetQuestionIndex === undefined
+        ? targetGroup.questions.length
+        : targetQuestionIndex + (insertAfter ? 1 : 0);
+      if (sourceGroupIndex === targetGroupIndex && sourceQuestionIndex < insertIndex) insertIndex -= 1;
+      targetGroup.questions.splice(Math.max(0, Math.min(insertIndex, targetGroup.questions.length)), 0, question);
+      editor.selectedCode = question.code;
+      markDirty();
+      renderAll();
+    }
+
+    function moveDraggedGroup(sourceIndex, targetIndex, insertAfter) {
+      var groups = editor.draft.groups;
+      if (!groups[sourceIndex] || !groups[targetIndex] || sourceIndex === targetIndex) return;
+      var group = groups.splice(sourceIndex, 1)[0];
+      var insertIndex = targetIndex + (insertAfter ? 1 : 0);
+      if (sourceIndex < insertIndex) insertIndex -= 1;
+      groups.splice(Math.max(0, Math.min(insertIndex, groups.length)), 0, group);
+      markDirty();
+      renderAll();
+    }
+
     function renderAll() {
       renderTypePanel();
       renderCanvas();
@@ -1252,33 +1851,38 @@
       var intro = canvas.querySelector('.survey-intro');
       if (!intro) return;
       var heading = intro.querySelector('h2');
-      var paragraph = intro.querySelector('p');
+      var paragraph = intro.querySelector('.survey-intro-desc');
       if (heading) heading.textContent = editor.draft.title;
-      if (paragraph) paragraph.textContent = editor.draft.description || '请填写问卷说明';
+      if (paragraph) renderRichInto(paragraph, editor.draft.description, '请填写问卷说明');
     }
 
     function renderTypePanel() {
       clear(left);
       left.appendChild(el('h3', { class: 'panel-heading', text: '题型面板' }));
-      left.appendChild(el('p', { class: 'panel-note', text: '点击题型添加到当前分组' }));
+      left.appendChild(el('p', { class: 'panel-note', text: '点击题型添加到当前分组，或拖入指定分组' }));
       var groups = { P0: '常用题型', P1: '扩展题型', P2: '高级题型', '': '其他题型' };
       var types = state.questionTypes.slice().sort(function (a, b) {
         var priority = { P0: 0, P1: 1, P2: 2 };
         return (priority[a.priority] === undefined ? 3 : priority[a.priority]) - (priority[b.priority] === undefined ? 3 : priority[b.priority]);
       });
       var currentKey = null;
+      editor.sortedTypes = types;
       var list = el('div', { class: 'type-list' });
-      types.forEach(function (type) {
+      types.forEach(function (type, index) {
         var key = groups[type.priority] ? type.priority : '';
         if (key !== currentKey) {
           currentKey = key;
           list.appendChild(el('div', { class: 'type-section-label', text: groups[key] || '其他题型' }));
         }
-        var button = el('button', { class: 'type-item', type: 'button' },
+        var button = el('button', { class: 'type-item', type: 'button', draggable: true, title: '点击添加，或拖入分组' },
           el('span', { text: type.name }),
           el('span', { class: 'badge badge--' + (type.priority || 'P2'), text: type.priority || '扩展' })
         );
         button.addEventListener('click', function () { addQuestion(type); });
+        button.addEventListener('dragstart', function (event) {
+          setDragPayload(event, { kind: 'type', typeIndex: index }, button);
+        });
+        button.addEventListener('dragend', clearDragMarkers);
         list.appendChild(button);
       });
       left.appendChild(list);
@@ -1286,18 +1890,23 @@
 
     function renderCanvas() {
       clear(canvas);
+      var introDescription = el('div', { class: 'survey-intro-desc' });
+      renderRichInto(introDescription, editor.draft.description, '请填写问卷说明');
       canvas.appendChild(el('div', { class: 'survey-intro' },
         el('h2', { text: editor.draft.title }),
-        el('p', { text: editor.draft.description || '请填写问卷说明' })
+        introDescription
       ));
       editor.draft.groups.forEach(function (group, groupIndex) {
-        var block = el('div', { class: 'group-block' });
+        var block = el('div', { class: 'group-block', draggable: true, title: '拖动分组可调整顺序' });
+        block.dataset.groupIndex = String(groupIndex);
         var groupInput = el('input', { class: 'input', type: 'text', value: group.title, 'aria-label': '分组标题' });
         groupInput.addEventListener('input', function () { group.title = groupInput.value; markDirty(); });
         var descriptionInput = el('input', { class: 'input', type: 'text', value: group.description, placeholder: '分组说明（选填）', 'aria-label': '分组说明' });
         descriptionInput.addEventListener('input', function () { group.description = descriptionInput.value; markDirty(); });
         var addQuestionButton = el('button', { class: 'button button--small', type: 'button', text: '+ 添加题目' });
         addQuestionButton.addEventListener('click', function () { addQuestion(state.questionTypes[0] || FALLBACK_QUESTION_TYPES[0], group); });
+        var bulkButton = el('button', { class: 'button button--small', type: 'button', text: '批量录入' });
+        bulkButton.addEventListener('click', function () { openBulkImport(group); });
         var upGroup = el('button', { class: 'icon-button', type: 'button', text: '↑', title: '上移分组', disabled: groupIndex === 0 });
         upGroup.addEventListener('click', function () { moveItem(editor.draft.groups, groupIndex, -1); markDirty(); renderCanvas(); });
         var downGroup = el('button', { class: 'icon-button', type: 'button', text: '↓', title: '下移分组', disabled: groupIndex === editor.draft.groups.length - 1 });
@@ -1314,6 +1923,7 @@
         block.appendChild(el('div', { class: 'group-head' },
           groupInput,
           addQuestionButton,
+          bulkButton,
           upGroup,
           downGroup,
           removeGroup
@@ -1321,7 +1931,17 @@
         block.appendChild(el('div', { style: { padding: '10px 14px 0' } }, descriptionInput));
 
         group.questions.forEach(function (question, questionIndex) {
-          var card = el('div', { class: 'question-card' + (editor.selectedCode === question.code ? ' is-selected' : '') });
+          var card = el('div', {
+            class: 'question-card' + (editor.selectedCode === question.code ? ' is-selected' : ''),
+            draggable: true,
+            title: '拖动题目可调整顺序或移动到其他分组'
+          });
+          card.dataset.questionIndex = String(questionIndex);
+          card.addEventListener('dragstart', function (event) {
+            event.stopPropagation();
+            setDragPayload(event, { kind: 'question', groupIndex: groupIndex, questionIndex: questionIndex }, card);
+          });
+          card.addEventListener('dragend', clearDragMarkers);
           var head = el('div', { class: 'question-head' });
           var up = el('button', { class: 'icon-button', type: 'button', text: '↑', title: '上移题目', disabled: questionIndex === 0 });
           up.addEventListener('click', function (event) { event.stopPropagation(); moveItem(group.questions, questionIndex, -1); markDirty(); renderCanvas(); });
@@ -1337,9 +1957,11 @@
               renderAll();
             }, true);
           });
+          var canvasTitle = el('div', { class: 'question-title' });
+          renderRichInto(canvasTitle, question.title, '未命名题目');
           head.appendChild(el('span', { class: 'question-index', text: String(questionIndex + 1) }));
           head.appendChild(el('div', { class: 'question-main' },
-            el('div', { class: 'question-title', text: question.title }),
+            canvasTitle,
             el('div', { class: 'question-meta' },
               el('span', { text: typeName(question.type) }),
               el('span', { text: '代码 ' + question.code }),
@@ -1366,6 +1988,60 @@
         block.appendChild(el('div', { class: 'group-foot' },
           el('button', { class: 'button button--small', type: 'button', text: '+ 增加分组', onclick: addGroup })
         ));
+
+        block.addEventListener('dragstart', function (event) {
+          if (closestByClass(event.target, 'question-card')) return;
+          setDragPayload(event, { kind: 'group', groupIndex: groupIndex }, block);
+        });
+        block.addEventListener('dragend', clearDragMarkers);
+        block.addEventListener('dragover', function (event) {
+          var payload = editor.drag;
+          if (!payload) return;
+          if (payload.kind === 'group' && payload.groupIndex === groupIndex) return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+          Array.prototype.forEach.call(canvas.querySelectorAll('.drag-over, .drop-before, .drop-after'), function (node) {
+            node.classList.remove('drag-over', 'drop-before', 'drop-after');
+          });
+          var target = payload.kind === 'group' ? block : closestByClass(event.target, 'question-card');
+          if (!target || target.parentNode !== block) target = block;
+          var rect = target.getBoundingClientRect();
+          target.classList.add(event.clientY > rect.top + rect.height / 2 ? 'drop-after' : 'drop-before');
+          if (target === block && payload.kind !== 'group') block.classList.add('drag-over');
+        });
+        block.addEventListener('dragleave', function (event) {
+          if (!block.contains(event.relatedTarget)) block.classList.remove('drag-over');
+        });
+        block.addEventListener('drop', function (event) {
+          event.preventDefault();
+          event.stopPropagation();
+          var payload = parseDragPayload(event) || editor.drag;
+          clearDragMarkers();
+          if (!payload) return;
+          var card = closestByClass(event.target, 'question-card');
+          var rect = block.getBoundingClientRect();
+          var afterBlock = event.clientY > rect.top + rect.height / 2;
+          if (payload.kind === 'type') {
+            var meta = editor.sortedTypes && editor.sortedTypes[payload.typeIndex];
+            addQuestion(meta || state.questionTypes[0] || FALLBACK_QUESTION_TYPES[0], group);
+            return;
+          }
+          if (payload.kind === 'group') {
+            if (number(payload.groupIndex, -1) !== groupIndex) moveDraggedGroup(number(payload.groupIndex, -1), groupIndex, afterBlock);
+            return;
+          }
+          if (payload.kind === 'question') {
+            var sourceGroupIndex = number(payload.groupIndex, -1);
+            var sourceQuestionIndex = number(payload.questionIndex, -1);
+            var targetQuestionIndex = card && card.parentNode === block ? number(card.dataset.questionIndex, -1) : null;
+            var cardRect = card && card.parentNode === block ? card.getBoundingClientRect() : null;
+            var afterCard = cardRect ? event.clientY > cardRect.top + cardRect.height / 2 : false;
+            if (sourceGroupIndex === groupIndex && sourceQuestionIndex === targetQuestionIndex) return;
+            moveDraggedQuestion(sourceGroupIndex, sourceQuestionIndex, groupIndex, targetQuestionIndex, afterCard);
+          }
+        });
+
         canvas.appendChild(block);
       });
     }
@@ -1393,13 +2069,33 @@
       });
       form.appendChild(el('div', { class: 'field' }, el('label', { text: '题目代码' }), code, el('span', { class: 'field-hint', text: '提交与错误定位使用该代码' })));
 
-      var title = el('textarea', { class: 'textarea', text: question.title });
-      title.addEventListener('input', function () { question.title = title.value; markDirty(); renderCanvas(); });
-      form.appendChild(el('div', { class: 'field' }, el('label', { text: '题目标题' }), title));
+      var questionOwnerId = question.db_id || null;
+      var titleField = createRichField({
+        label: '题目标题',
+        value: question.title,
+        ownerType: 'question',
+        ownerId: questionOwnerId,
+        serial: serial,
+        onChange: function (html) {
+          question.title = html;
+          markDirty();
+          renderCanvas();
+        }
+      });
+      form.appendChild(el('div', { class: 'field' }, el('label', { text: '题目标题' }), titleField));
 
-      var description = el('textarea', { class: 'textarea', text: question.description, placeholder: '补充说明（选填）' });
-      description.addEventListener('input', function () { question.description = description.value; markDirty(); });
-      form.appendChild(el('div', { class: 'field' }, el('label', { text: '题目描述' }), description));
+      var descriptionField = createRichField({
+        label: '题目描述',
+        value: question.description,
+        ownerType: 'question',
+        ownerId: questionOwnerId,
+        serial: serial,
+        onChange: function (html) {
+          question.description = html;
+          markDirty();
+        }
+      });
+      form.appendChild(el('div', { class: 'field' }, el('label', { text: '题目描述' }), descriptionField));
 
       var requiredInput = el('input', { type: 'checkbox', checked: question.required });
       requiredInput.addEventListener('change', function () { question.required = requiredInput.checked; markDirty(); renderCanvas(); });
@@ -1418,9 +2114,72 @@
       right.appendChild(el('h3', { class: 'panel-heading', text: '问卷设置' }));
       right.appendChild(el('p', { class: 'panel-note', text: '未选中题目时显示问卷级设置' }));
       var form = el('div', { class: 'property-form' });
-      var description = el('textarea', { class: 'textarea', text: editor.draft.description, placeholder: '问卷说明' });
-      description.addEventListener('input', function () { editor.draft.description = description.value; markDirty(); refreshIntro(); });
-      form.appendChild(el('div', { class: 'field' }, el('label', { text: '问卷说明' }), description));
+
+      function setSetting(key, value) {
+        if (value === '' || value === null || value === undefined) delete editor.draft.settings[key];
+        else editor.draft.settings[key] = value;
+        markDirty();
+      }
+
+      function appendText(label, key, type, placeholder) {
+        var input = el('input', {
+          class: 'input',
+          type: type || 'text',
+          value: editor.draft.settings[key] === undefined ? '' : editor.draft.settings[key],
+          placeholder: placeholder || ''
+        });
+        input.addEventListener('input', function () { setSetting(key, input.value.trim()); });
+        form.appendChild(el('div', { class: 'field' }, el('label', { text: label }), input));
+        return input;
+      }
+
+      function appendNumber(label, key) {
+        var value = editor.draft.settings[key];
+        var input = el('input', {
+          class: 'input',
+          type: 'number',
+          min: '0',
+          value: value === undefined || value === null ? '' : value
+        });
+        input.addEventListener('input', function () {
+          setSetting(key, input.value === '' ? '' : number(input.value, 0));
+        });
+        form.appendChild(el('div', { class: 'field' }, el('label', { text: label }), input));
+      }
+
+      function appendSwitch(label, key, defaultValue) {
+        var checked = editor.draft.settings[key] === undefined ? defaultValue : !!editor.draft.settings[key];
+        var input = el('input', { type: 'checkbox', checked: checked });
+        input.addEventListener('change', function () { setSetting(key, input.checked); });
+        form.appendChild(el('label', { class: 'switch-row' },
+          el('span', { text: label }),
+          el('span', { class: 'switch' }, input, el('i'))
+        ));
+      }
+
+      function appendDatetime(label, key) {
+        var input = el('input', {
+          class: 'input',
+          type: 'datetime-local',
+          value: toDatetimeLocal(editor.draft.settings[key])
+        });
+        input.addEventListener('change', function () { setSetting(key, fromDatetimeLocal(input.value)); });
+        form.appendChild(el('div', { class: 'field' }, el('label', { text: label }), input));
+      }
+
+      var descriptionField = createRichField({
+        label: '问卷说明',
+        value: editor.draft.description,
+        ownerType: 'survey',
+        ownerId: editor.id,
+        serial: serial,
+        onChange: function (html) {
+          editor.draft.description = html;
+          markDirty();
+          refreshIntro();
+        }
+      });
+      form.appendChild(el('div', { class: 'field' }, el('label', { text: '问卷说明' }), descriptionField));
 
       var type = el('select', { class: 'select' });
       SURVEY_TYPES.forEach(function (item) {
@@ -1431,18 +2190,56 @@
       type.addEventListener('change', function () { editor.draft.type = type.value; markDirty(); });
       form.appendChild(el('div', { class: 'field' }, el('label', { text: '场景类型' }), type));
 
-      var progress = el('input', { type: 'checkbox', checked: editor.draft.settings.show_progress !== false });
-      progress.addEventListener('change', function () { editor.draft.settings.show_progress = progress.checked; markDirty(); });
-      form.appendChild(el('label', { class: 'switch-row' },
-        el('span', { text: '显示答题进度' }),
-        el('span', { class: 'switch' }, progress, el('i'))
-      ));
-      var captcha = el('input', { type: 'checkbox', checked: !!editor.draft.settings.captcha_enabled });
-      captcha.addEventListener('change', function () { editor.draft.settings.captcha_enabled = captcha.checked; markDirty(); });
-      form.appendChild(el('label', { class: 'switch-row' },
-        el('span', { text: '启用验证码' }),
-        el('span', { class: 'switch' }, captcha, el('i'))
-      ));
+      appendDatetime('开始时间', 'start_at');
+      appendDatetime('结束时间', 'end_at');
+
+      var accessType = el('select', { class: 'select' });
+      var accessOptions = [
+        { value: 'public', name: '公开访问' },
+        { value: 'password', name: '密码访问' },
+        { value: 'whitelist', name: '白名单访问' },
+        { value: 'login', name: '登录后访问' }
+      ];
+      var currentAccess = toText(editor.draft.settings.access_type) || 'public';
+      accessOptions.forEach(function (item) {
+        var option = el('option', { value: item.value, text: item.name });
+        if (currentAccess === item.value) option.selected = true;
+        accessType.appendChild(option);
+      });
+      accessType.addEventListener('change', function () { setSetting('access_type', accessType.value); });
+      form.appendChild(el('div', { class: 'field' }, el('label', { text: '访问方式' }), accessType));
+      appendText('访问密码', 'access_password', 'password', '密码访问时必填');
+
+      appendNumber('最大答卷数', 'max_responses');
+      appendNumber('每 IP 限制', 'per_ip_limit');
+      appendNumber('每设备限制', 'per_device_limit');
+      appendNumber('每用户限制', 'per_user_limit');
+
+      appendSwitch('显示答题进度', 'show_progress', true);
+      appendSwitch('允许保存草稿', 'allow_save_draft', false);
+      appendSwitch('收集 IP', 'collect_ip', false);
+      appendSwitch('启用验证码', 'captcha_enabled', false);
+
+      var successField = createRichField({
+        label: '成功页文案',
+        value: editor.draft.settings.success_text,
+        ownerType: 'success_page',
+        ownerId: editor.id,
+        serial: serial,
+        onChange: function (html) { setSetting('success_text', html); }
+      });
+      form.appendChild(el('div', { class: 'field' }, el('label', { text: '成功页文案' }), successField));
+      appendText('提交后跳转地址', 'redirect_url', 'url', 'https://example.com');
+
+      var theme = editor.draft.settings.theme && typeof editor.draft.settings.theme === 'object' ? editor.draft.settings.theme : {};
+      var color = el('input', { class: 'input', type: 'color', value: toText(theme.color) || '#2563eb' });
+      color.addEventListener('input', function () {
+        var nextTheme = editor.draft.settings.theme && typeof editor.draft.settings.theme === 'object' ? editor.draft.settings.theme : {};
+        nextTheme.color = color.value;
+        setSetting('theme', nextTheme);
+      });
+      form.appendChild(el('div', { class: 'field' }, el('label', { text: '主题颜色' }), color));
+
       right.appendChild(form);
     }
 
@@ -1507,17 +2304,21 @@
 
     function openPreview() {
       var body = el('div');
+      var introDescription = el('div', { class: 'survey-intro-desc' });
+      renderRichInto(introDescription, editor.draft.description, '问卷说明');
       body.appendChild(el('div', { class: 'survey-intro' },
         el('h2', { text: editor.draft.title }),
-        el('p', { text: editor.draft.description || '问卷说明' })
+        introDescription
       ));
       editor.draft.groups.forEach(function (group) {
         body.appendChild(el('h4', { class: 'panel-heading', text: group.title }));
         group.questions.forEach(function (question) {
-          var block = el('div', { class: 'preview-question' },
-            el('h4', { text: question.title + (question.required && !NON_ANSWER_TYPES[question.type] ? ' *' : '') }),
-            el('p', { text: question.description || typeName(question.type) })
-          );
+          var titleNode = el('h4');
+          renderRichInto(titleNode, question.title, '未命名题目');
+          if (question.required && !NON_ANSWER_TYPES[question.type]) titleNode.appendChild(el('span', { class: 'required-mark', text: ' *' }));
+          var descriptionNode = el('p');
+          renderRichInto(descriptionNode, question.description, typeName(question.type));
+          var block = el('div', { class: 'preview-question' }, titleNode, descriptionNode);
           if (OPTION_TYPES[question.type]) {
             question.options.forEach(function (option) {
               block.appendChild(el('div', { class: 'preview-option', text: option.code + '. ' + option.label }));
@@ -1529,34 +2330,380 @@
       openModal({ title: '问卷预览', body: body, wide: true, confirmText: '关闭', onConfirm: function () {} });
     }
 
-    function addQuestion(typeMeta, targetGroup) {
-      var type = toText((typeMeta && (typeMeta.type || typeMeta.code)) || 'text');
-      var name = toText((typeMeta && (typeMeta.name || typeMeta.title)) || type) || '题目';
-      var group = targetGroup || editor.draft.groups[0];
-      if (!group) return;
+    function openSaveAsTemplate(routeSerial) {
+      var name = el('input', { class: 'input', type: 'text', value: (editor.draft.title || '未命名问卷') + ' 模板' });
+      var category = el('select', { class: 'select' });
+      [{ value: '', name: '默认分类' }, { value: 'satisfaction', name: '满意度' }, { value: 'nps', name: 'NPS' }, { value: 'employee', name: '员工调研' }, { value: 'market', name: '市场研究' }, { value: 'custom', name: '自定义' }].forEach(function (item) {
+        category.appendChild(el('option', { value: item.value, text: item.name }));
+      });
+      openModal({
+        title: '存为模板',
+        body: el('div', { class: 'modal-form' },
+          el('div', { class: 'field' }, el('label', { text: '模板名称' }), name),
+          el('div', { class: 'field' }, el('label', { text: '模板分类' }), category)
+        ),
+        confirmText: '保存模板',
+        onConfirm: function () {
+          var templateName = name.value.trim();
+          if (!templateName) { toast('请填写模板名称', 'warning'); return false; }
+          return api('/api/v1/surveys/' + editor.id + '/save-as-template', {
+            method: 'POST',
+            body: { name: templateName, category: category.value }
+          }).then(function () {
+            if (routeSerial !== state.routeSerial) return false;
+            toast('已存为模板', 'success');
+          });
+        }
+      });
+    }
+
+    function logicQuestionList() {
+      var list = [];
+      editor.draft.groups.forEach(function (group) {
+        group.questions.forEach(function (question) { list.push(question); });
+      });
+      return list;
+    }
+
+    function normalizeLogicRule(rule) {
+      var source = rule && typeof rule === 'object' ? rule : {};
+      var conditions = Array.isArray(source.conditions) ? source.conditions.map(function (condition) {
+        var item = condition && typeof condition === 'object' ? condition : {};
+        var value = item.value;
+        if (Array.isArray(value)) value = value.join(',');
+        return {
+          question_code: toText(item.question_code || item.code).toUpperCase(),
+          operator: toText(item.operator || 'eq'),
+          value: value === undefined || value === null ? '' : toText(value)
+        };
+      }) : [];
+      var actions = Array.isArray(source.actions) ? source.actions.map(function (action) {
+        var item = action && typeof action === 'object' ? action : {};
+        return {
+          type: toText(item.type || 'hide_question'),
+          target_question_code: toText(item.target_question_code).toUpperCase(),
+          target_option_code: toText(item.target_option_code).toUpperCase()
+        };
+      }) : [];
+      return {
+        enabled: source.enabled !== false,
+        match: source.match === 'any' ? 'any' : 'all',
+        priority: number(source.priority, 100),
+        conditions: conditions,
+        actions: actions
+      };
+    }
+
+    function openLogicModal(routeSerial) {
+      var rules = clone(editor.draft.logic || []).map(normalizeLogicRule);
+      var body = el('div', { class: 'logic-modal' });
+      var messages = el('div', { class: 'logic-messages' });
+      var list = el('div', { class: 'logic-rules' });
+      var addRule = el('button', { class: 'button button--small', type: 'button', text: '+ 新增规则' });
+      var flow = el('div', { class: 'logic-flow' });
+      var operators = ['eq', 'neq', 'in', 'not_in', 'contains', 'not_contains', 'empty', 'not_empty', 'gt', 'gte', 'lt', 'lte', 'selected', 'not_selected'];
+      var actionTypes = [
+        { value: 'jump', name: '跳转至题目' },
+        { value: 'hide_question', name: '隐藏题目' },
+        { value: 'show_question', name: '显示题目' },
+        { value: 'hide_option', name: '隐藏选项' },
+        { value: 'show_option', name: '显示选项' }
+      ];
+
+      function questionSelect(value, onChange) {
+        var select = el('select', { class: 'select' });
+        select.appendChild(el('option', { value: '', text: '选择题码' }));
+        logicQuestionList().forEach(function (question) {
+          var option = el('option', { value: question.code, text: question.code + ' · ' + typeName(question.type) });
+          if (question.code === value) option.selected = true;
+          select.appendChild(option);
+        });
+        select.addEventListener('change', function () { onChange(select.value.toUpperCase()); });
+        return select;
+      }
+
+      function optionSelect(questionCode, value, onChange) {
+        var select = el('select', { class: 'select' });
+        select.appendChild(el('option', { value: '', text: '选择选项' }));
+        var question = logicQuestionList().filter(function (item) { return item.code === questionCode; })[0];
+        var options = question && Array.isArray(question.options) ? question.options : [];
+        options.forEach(function (option) {
+          var item = el('option', { value: option.code, text: option.code + ' · ' + (option.label || '未命名选项') });
+          if (option.code === value) item.selected = true;
+          select.appendChild(item);
+        });
+        select.addEventListener('change', function () { onChange(select.value.toUpperCase()); });
+        return select;
+      }
+
+      function renderFlow() {
+        clear(flow);
+        flow.appendChild(el('h4', { class: 'panel-heading', text: '流程预览（只读）' }));
+        if (!rules.length) {
+          flow.appendChild(el('p', { class: 'field-hint', text: '暂未配置显示逻辑。' }));
+          return;
+        }
+        rules.forEach(function (rule, index) {
+          var conditions = rule.conditions.length
+            ? rule.conditions.map(function (condition) { return condition.question_code + ' ' + condition.operator + ' ' + condition.value; }).join(rule.match === 'any' ? ' 或 ' : ' 且 ')
+            : '无条件';
+          var actions = rule.actions.length
+            ? rule.actions.map(function (action) {
+              var target = action.target_question_code + (action.target_option_code ? ':' + action.target_option_code : '');
+              return action.type + ' → ' + target;
+            }).join('；')
+            : '无动作';
+          flow.appendChild(el('div', { class: 'logic-flow-row', text: (index + 1) + '. [' + (rule.enabled ? '启用' : '停用') + ' / 优先级 ' + rule.priority + '] 如果 ' + conditions + '，则 ' + actions }));
+        });
+      }
+
+      function renderRules() {
+        clear(list);
+        rules.forEach(function (rule, ruleIndex) {
+          var card = el('div', { class: 'logic-rule' });
+          var enabled = el('input', { type: 'checkbox', checked: rule.enabled });
+          enabled.addEventListener('change', function () { rule.enabled = enabled.checked; renderFlow(); });
+          var match = el('select', { class: 'select' });
+          [{ value: 'all', name: '满足全部条件' }, { value: 'any', name: '满足任一条件' }].forEach(function (item) {
+            var option = el('option', { value: item.value, text: item.name });
+            if (rule.match === item.value) option.selected = true;
+            match.appendChild(option);
+          });
+          match.addEventListener('change', function () { rule.match = match.value; renderFlow(); });
+          var priority = el('input', { class: 'input', type: 'number', value: rule.priority });
+          priority.addEventListener('input', function () { rule.priority = number(priority.value, 100); renderFlow(); });
+          var removeRule = el('button', { class: 'icon-button', type: 'button', text: '×', title: '删除规则' });
+          removeRule.addEventListener('click', function () { rules.splice(ruleIndex, 1); renderRules(); });
+          card.appendChild(el('div', { class: 'logic-rule-head' },
+            el('label', { class: 'logic-inline' }, '启用', enabled),
+            el('label', { class: 'logic-inline' }, '匹配', match),
+            el('label', { class: 'logic-inline' }, '优先级', priority),
+            removeRule
+          ));
+
+          var conditionBox = el('div', { class: 'logic-section' }, el('h5', { text: '条件' }));
+          var addCondition = el('button', { class: 'button button--small', type: 'button', text: '+ 添加条件' });
+          addCondition.addEventListener('click', function () {
+            rule.conditions.push({ question_code: '', operator: 'eq', value: '' });
+            renderRules();
+          });
+          conditionBox.appendChild(addCondition);
+          rule.conditions.forEach(function (condition, conditionIndex) {
+            var operator = el('select', { class: 'select' });
+            operators.forEach(function (value) {
+              var option = el('option', { value: value, text: value });
+              if (condition.operator === value) option.selected = true;
+              operator.appendChild(option);
+            });
+            operator.addEventListener('change', function () { condition.operator = operator.value; renderFlow(); });
+            var valueInput = el('input', { class: 'input', type: 'text', value: condition.value, placeholder: '比较值' });
+            valueInput.addEventListener('input', function () { condition.value = valueInput.value; renderFlow(); });
+            var removeCondition = el('button', { class: 'icon-button', type: 'button', text: '×', title: '删除条件' });
+            removeCondition.addEventListener('click', function () { rule.conditions.splice(conditionIndex, 1); renderRules(); });
+            conditionBox.appendChild(el('div', { class: 'logic-row' },
+              questionSelect(condition.question_code, function (value) { condition.question_code = value; renderRules(); }),
+              operator,
+              valueInput,
+              removeCondition
+            ));
+          });
+          card.appendChild(conditionBox);
+
+          var actionBox = el('div', { class: 'logic-section' }, el('h5', { text: '动作' }));
+          var addAction = el('button', { class: 'button button--small', type: 'button', text: '+ 添加动作' });
+          addAction.addEventListener('click', function () {
+            rule.actions.push({ type: 'hide_question', target_question_code: '', target_option_code: '' });
+            renderRules();
+          });
+          actionBox.appendChild(addAction);
+          rule.actions.forEach(function (action, actionIndex) {
+            var type = el('select', { class: 'select' });
+            actionTypes.forEach(function (item) {
+              var option = el('option', { value: item.value, text: item.name });
+              if (action.type === item.value) option.selected = true;
+              type.appendChild(option);
+            });
+            type.addEventListener('change', function () { action.type = type.value; renderFlow(); });
+            var targetQuestion = questionSelect(action.target_question_code, function (value) {
+              action.target_question_code = value;
+              action.target_option_code = '';
+              renderRules();
+            });
+            var targetOption = optionSelect(action.target_question_code, action.target_option_code, function (value) { action.target_option_code = value; renderFlow(); });
+            var removeAction = el('button', { class: 'icon-button', type: 'button', text: '×', title: '删除动作' });
+            removeAction.addEventListener('click', function () { rule.actions.splice(actionIndex, 1); renderRules(); });
+            actionBox.appendChild(el('div', { class: 'logic-row' }, type, targetQuestion, targetOption, removeAction));
+          });
+          card.appendChild(actionBox);
+          list.appendChild(card);
+        });
+        if (!rules.length) list.appendChild(el('div', { class: 'empty', text: '暂无逻辑规则，点击“新增规则”开始配置。' }));
+        renderFlow();
+      }
+
+      addRule.addEventListener('click', function () {
+        rules.push(normalizeLogicRule({ priority: rules.length * 10 + 10, conditions: [{}], actions: [{}] }));
+        renderRules();
+      });
+      body.appendChild(el('div', { class: 'logic-toolbar' }, addRule));
+      body.appendChild(list);
+      body.appendChild(messages);
+      body.appendChild(flow);
+      renderRules();
+
+      openModal({
+        title: '显示逻辑',
+        wide: true,
+        body: body,
+        actions: [
+          { label: '取消', onClick: function (close) { close(); } },
+          {
+            label: '保存逻辑',
+            className: 'button button--primary',
+            onClick: function () {
+              if (routeSerial !== state.routeSerial) return false;
+              editor.draft.logic = rules.map(normalizeLogicRule);
+              return validateLogic({ target: messages, applyNormalized: true }).then(function (result) {
+                if (!result.valid || routeSerial !== state.routeSerial) return false;
+                markDirty();
+                renderAll();
+                toast('逻辑已保存', 'success');
+              });
+            }
+          }
+        ]
+      });
+    }
+
+    function buildQuestion(type, title, options) {
       var question = {
         code: nextQuestionCode(),
         type: type,
-        title: NON_ANSWER_TYPES[type] ? name : '请填写题目内容',
+        title: toText(title) || (NON_ANSWER_TYPES[type] ? typeName(type) : '请填写题目内容'),
         description: '',
         required: !NON_ANSWER_TYPES[type],
         settings: {},
         options: []
       };
-      if (OPTION_TYPES[type]) {
-        ['选项一', '选项二', '选项三'].forEach(function (label) {
-          question.options.push({ code: nextOptionCode(question), label: label, score: null });
-        });
-      }
+      var labels = Array.isArray(options) ? options : [];
+      if (OPTION_TYPES[type] && !labels.length) labels = ['选项一', '选项二', '选项三'];
+      labels.forEach(function (label) {
+        question.options.push({ code: nextOptionCode(question), label: toText(label), score: null });
+      });
       if (type === 'rating') question.settings = { min: 1, max: 5, step: 1 };
       if (type === 'number') question.settings = { min: 0, max: 100 };
       if (type === 'text') question.settings = { maxlength: 200 };
       if (type === 'textarea') question.settings = { maxlength: 1000, rows: 4 };
+      return question;
+    }
+
+    function addQuestion(typeMeta, targetGroup) {
+      var type = toText((typeMeta && (typeMeta.type || typeMeta.code)) || 'text');
+      var name = toText((typeMeta && (typeMeta.name || typeMeta.title)) || type) || '题目';
+      var group = targetGroup || editor.draft.groups[0];
+      if (!group) return;
+      var question = buildQuestion(type, NON_ANSWER_TYPES[type] ? name : '请填写题目内容');
       group.questions.push(question);
       editor.selectedCode = question.code;
       markDirty();
       renderCanvas();
       renderProperties();
+    }
+
+    function openBulkImport(targetGroup) {
+      var parsed = null;
+      var textarea = el('textarea', {
+        class: 'textarea bulk-textarea',
+        placeholder: '每行一题：题干|选项A|选项B\n也可以使用 Q:题干|选项A|选项B'
+      });
+      var previewNode = el('div', { class: 'bulk-preview' }, el('p', { class: 'field-hint', text: '尚未解析，请先点击“解析预览”。' }));
+      var errorNode = el('div', { class: 'form-error' });
+      textarea.addEventListener('input', function () {
+        parsed = null;
+        clear(previewNode);
+        previewNode.appendChild(el('p', { class: 'field-hint', text: '内容已修改，请重新解析预览。' }));
+      });
+
+      function parseRows() {
+        var rows = [];
+        toText(textarea.value).split(/\r?\n/).forEach(function (line, index) {
+          var text = toText(line).trim();
+          if (!text) return;
+          text = text.replace(/^Q\s*[:：]\s*/i, '');
+          var parts = text.split('|').map(function (part) { return toText(part).trim(); });
+          var title = parts.shift();
+          if (!title) {
+            rows.push({ invalid: true, line: index + 1 });
+            return;
+          }
+          var options = parts.filter(function (option) { return option !== ''; });
+          rows.push({ title: title, options: options, type: options.length ? 'single_choice' : 'text', line: index + 1 });
+        });
+        return rows;
+      }
+
+      openModal({
+        title: '批量录入题目',
+        wide: true,
+        body: el('div', { class: 'modal-form' },
+          el('p', { class: 'field-hint', text: '每行一道题，使用竖线分隔题干与选项；无选项时按填空题创建。' }),
+          el('div', { class: 'field' }, el('label', { text: '批量内容' }), textarea),
+          previewNode,
+          errorNode
+        ),
+        actions: [
+          { label: '取消', onClick: function (close) { close(); } },
+          {
+            label: '解析预览',
+            className: 'button',
+            closeOnClick: false,
+            onClick: function () {
+              clear(errorNode);
+              clear(previewNode);
+              parsed = parseRows();
+              var invalid = parsed.filter(function (row) { return row.invalid; });
+              if (invalid.length) {
+                errorNode.appendChild(el('div', { class: 'form-error', text: '第 ' + invalid[0].line + ' 行缺少题干' }));
+                parsed = null;
+              }
+              if (!parsed) {
+                previewNode.appendChild(el('p', { class: 'field-hint', text: '解析失败，请检查输入。' }));
+                return false;
+              }
+              if (!parsed.length) {
+                previewNode.appendChild(el('p', { class: 'field-hint', text: '没有可导入的题目。' }));
+                return false;
+              }
+              parsed.forEach(function (row) {
+                previewNode.appendChild(el('div', { class: 'bulk-preview-row' },
+                  el('strong', { text: row.line + '. ' + row.title }),
+                  el('span', { class: 'muted', text: row.options.length ? row.options.join(' / ') : '填空题' })
+                ));
+              });
+              return false;
+            }
+          },
+          {
+            label: '确认写入',
+            className: 'button button--primary',
+            onClick: function () {
+              if (!parsed || !parsed.length) {
+                toast('请先解析预览批量内容', 'warning');
+                return false;
+              }
+              var group = targetGroup || editor.draft.groups[0];
+              if (!group) return false;
+              parsed.forEach(function (row) {
+                group.questions.push(buildQuestion(row.type, row.title, row.options));
+              });
+              editor.selectedCode = group.questions[group.questions.length - 1].code;
+              markDirty();
+              renderAll();
+              toast('已新增 ' + parsed.length + ' 道题', 'success');
+            }
+          }
+        ]
+      });
     }
 
     function nextQuestionCode() {

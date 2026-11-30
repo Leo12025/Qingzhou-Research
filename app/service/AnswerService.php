@@ -94,6 +94,19 @@ final class AnswerService
         ];
     }
 
+    public static function attachmentSignedUrl(string $token, int $attachmentId): array
+    {
+        $session = self::requireSession($token, true);
+        $snapshot = self::snapshot((int) $session['survey_id'], (int) $session['version_id']);
+        $allowedIds = [];
+        self::collectAttachmentIds($snapshot, $allowedIds);
+        if (!isset($allowedIds[$attachmentId])) {
+            throw ApiException::authForbidden();
+        }
+
+        return AttachmentService::signedUrlForAttachment($attachmentId);
+    }
+
     public static function draftAnswers(string $token): array
     {
         $session = self::requireSession($token);
@@ -263,6 +276,22 @@ final class AnswerService
     private static function snapshot(int $surveyId, int $versionId): array
     {
         return SurveyService::snapshotForSurvey($surveyId, $versionId);
+    }
+
+    private static function collectAttachmentIds(mixed $value, array &$ids): void
+    {
+        if (is_array($value)) {
+            foreach ($value as $item) {
+                self::collectAttachmentIds($item, $ids);
+            }
+            return;
+        }
+        if (!is_string($value) || !str_contains($value, 'data-attachment-id')) {
+            return;
+        }
+        foreach (AttachmentService::attachmentIdsFromHtml($value) as $id) {
+            $ids[$id] = true;
+        }
     }
 
     private static function settings(int $surveyId): array

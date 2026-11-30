@@ -13,7 +13,7 @@ final class DraftValidator
     public static function normalize(array $draft): array
     {
         $errors = [];
-        $title = trim((string) ($draft['title'] ?? ''));
+        $title = trim(HtmlSanitizer::clean(isset($draft['title']) ? (string) $draft['title'] : ''));
         if ($title === '') {
             $errors['title'][] = '问卷标题不能为空';
         }
@@ -23,7 +23,7 @@ final class DraftValidator
             $errors['type'][] = '问卷类型只能是 survey/form/exam/vote';
         }
 
-        $description = isset($draft['description']) ? trim((string) $draft['description']) : null;
+        $description = isset($draft['description']) ? trim(HtmlSanitizer::clean((string) $draft['description'])) : null;
         $rawGroups = $draft['groups'] ?? [];
         if (!is_array($rawGroups)) {
             $errors['groups'][] = 'groups 必须是数组';
@@ -90,7 +90,7 @@ final class DraftValidator
                         'id' => (string) ($rawOption['id'] ?? ('o' . $questionNo . '_' . ($optionIndex + 1))),
                         'db_id' => isset($rawOption['db_id']) ? (int) $rawOption['db_id'] : null,
                         'code' => $optionCode,
-                        'label' => (string) ($rawOption['label'] ?? ''),
+                        'label' => HtmlSanitizer::clean(isset($rawOption['label']) ? (string) $rawOption['label'] : ''),
                         'sort_order' => (int) ($rawOption['sort_order'] ?? $optionIndex),
                         'is_exclusive' => (bool) ($rawOption['is_exclusive'] ?? false),
                         'is_other' => (bool) ($rawOption['is_other'] ?? false),
@@ -103,8 +103,10 @@ final class DraftValidator
                     'db_id' => isset($rawQuestion['db_id']) ? (int) $rawQuestion['db_id'] : null,
                     'code' => $code,
                     'type' => $questionType,
-                    'title' => (string) ($rawQuestion['title'] ?? ''),
-                    'description' => isset($rawQuestion['description']) ? (string) $rawQuestion['description'] : null,
+                    'title' => HtmlSanitizer::clean(isset($rawQuestion['title']) ? (string) $rawQuestion['title'] : ''),
+                    'description' => isset($rawQuestion['description'])
+                        ? HtmlSanitizer::clean((string) $rawQuestion['description'])
+                        : null,
                     'required' => (bool) ($rawQuestion['required'] ?? false),
                     'sort_order' => (int) ($rawQuestion['sort_order'] ?? $questionIndex),
                     'settings' => is_array($rawQuestion['settings'] ?? null) ? $rawQuestion['settings'] : [],
@@ -132,6 +134,8 @@ final class DraftValidator
         if (!is_array($settings)) {
             $errors['settings'][] = 'settings 必须是数组';
             $settings = [];
+        } elseif (isset($settings['success_text'])) {
+            $settings['success_text'] = HtmlSanitizer::clean((string) $settings['success_text']);
         }
 
         if ($errors !== []) {

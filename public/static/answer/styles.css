@@ -74,6 +74,11 @@ a { color: var(--brand); }
 .required-mark { color: var(--red); margin-left: 3px; }
 .question-desc { margin: 0 0 12px; color: var(--muted); font-size: 12px; white-space: pre-wrap; word-break: break-word; }
 .question-error { margin-top: 8px; color: #b42328; font-size: 12px; }
+.hero-desc p, .question-desc p, .success-rich p { margin: 0 0 8px; }
+.hero-desc a { color: #fff; text-decoration: underline; }
+.question-desc a, .success-rich a { color: var(--brand); text-decoration: underline; }
+.question-title img, .question-desc img, .hero-desc img, .success-rich img { max-width: 100%; height: auto; border-radius: 8px; }
+.rich-image--pending { display: inline-block; min-width: 120px; min-height: 80px; border: 1px dashed var(--line); background: #f5f7fb; }
 
 .choice-list { display: grid; gap: 8px; }
 .choice-item {
@@ -113,6 +118,7 @@ a { color: var(--brand); }
 .success-icon { width: 64px; height: 64px; display: grid; place-items: center; margin: 0 auto 18px; border-radius: 50%; background: #e8f9f1; color: var(--green); font-size: 30px; font-weight: 800; }
 .success-card h1 { margin: 0 0 8px; font-size: 24px; }
 .success-card p { margin: 0 0 20px; color: var(--muted); }
+.success-rich { margin: 0 0 20px; color: var(--muted); font-size: 13px; text-align: left; word-break: break-word; }
 .score-box { margin: 0 0 22px; padding: 18px; border-radius: 14px; background: var(--brand-soft); }
 .score-box strong { display: block; color: var(--brand-dark); font-size: 34px; }
 .score-box span { color: var(--muted); font-size: 12px; }

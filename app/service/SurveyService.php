@@ -37,6 +37,7 @@ final class SurveyService
         Db::startTrans();
         try {
             $synced = self::syncStructured($surveyId, $draft);
+            AttachmentService::syncLinks($synced, $surveyId, $teamId);
             Db::table('surveys')->where('id', $surveyId)->update([
                 'draft_json' => self::encode($synced),
                 'updated_at' => self::now(),
@@ -119,10 +120,17 @@ final class SurveyService
 
         $rawDraft = isset($payload['draft']) && is_array($payload['draft']) ? $payload['draft'] : $payload;
         $draft = DraftValidator::normalize($rawDraft);
+        self::assertLogicValid($draft);
+
+        $oldQuestionIds = Db::table('questions')->where('survey_id', $surveyId)->column('id');
+        $oldOptionIds = Db::table('options')
+            ->whereIn('question_id', $oldQuestionIds)
+            ->column('id');
 
         Db::startTrans();
         try {
             $synced = self::syncStructured($surveyId, $draft);
+            AttachmentService::syncLinks($synced, $surveyId, $teamId, $oldQuestionIds, $oldOptionIds);
             Db::table('surveys')->where('id', $surveyId)->update([
                 'title' => $draft['title'],
                 'description' => $draft['description'],
@@ -152,6 +160,8 @@ final class SurveyService
         if (!in_array((string) $survey['status'], ['draft', 'paused'], true)) {
             throw ApiException::surveyStateConflict();
         }
+
+        self::assertLogicValid(self::decode($survey['draft_json'] ?? null));
 
         return self::publishSnapshot($survey, $userId);
     }
@@ -248,6 +258,8 @@ final class SurveyService
         if ($draft === []) {
             throw ApiException::validation('问卷草稿为空，不能发布');
         }
+        self::assertLogicValid($draft);
+        AttachmentService::syncLinks($draft, $surveyId, (int) $survey['team_id']);
 
         $nextVersion = $versionNo ?? ((int) Db::table('survey_versions')
             ->where('survey_id', $surveyId)
@@ -387,6 +399,7 @@ final class SurveyService
             ]);
             $newId = (int) $newId;
             $synced = self::syncStructured($newId, DraftValidator::normalize($draft));
+            AttachmentService::syncLinks($synced, $newId, $teamId);
             Db::table('surveys')->where('id', $newId)->update([
                 'draft_json' => self::encode($synced),
                 'updated_at' => self::now(),
@@ -612,12 +625,17 @@ final class SurveyService
 
     private static function syncSettings(int $surveyId, array $settings): void
     {
+        $password = $settings['access_password'] ?? null;
+        if (is_string($password) && $password !== '' && password_get_info($password)['algo'] === 0) {
+            $password = password_hash($password, PASSWORD_DEFAULT);
+        }
+
         Db::table('survey_settings')->insert([
             'survey_id' => $surveyId,
             'start_at' => $settings['start_at'] ?? null,
             'end_at' => $settings['end_at'] ?? null,
             'access_type' => (string) ($settings['access_type'] ?? 'public'),
-            'access_password' => $settings['access_password'] ?? null,
+            'access_password' => $password,
             'captcha_enabled' => ($settings['captcha_enabled'] ?? false) ? 1 : 0,
             'max_responses' => $settings['max_responses'] ?? null,
             'per_ip_limit' => $settings['per_ip_limit'] ?? null,
@@ -641,6 +659,14 @@ final class SurveyService
         }
 
         return null;
+    }
+
+    private static function assertLogicValid(array $draft): void
+    {
+        $result = LogicValidator::validate($draft);
+        if ($result['errors'] !== []) {
+            throw ApiException::validation('逻辑规则校验失败', ['logic' => $result['errors']]);
+        }
     }
 
     private static function generateShareHash(): string

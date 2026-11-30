@@ -44,10 +44,27 @@ Route::get('api/v1/ping', 'api.v1.Ping/index');
 Route::post('api/v1/auth/register', 'api.v1.Auth/register');
 Route::post('api/v1/auth/login', 'api.v1.Auth/login');
 
+// 签名下载链接无需 Bearer 头，凭证本身携带团队与文件归属。
+Route::get('api/v1/attachments/:id/download', 'api.v1.Upload/download');
+
 Route::group('api/v1', function () {
     Route::get('auth/me', 'api.v1.Auth/me');
     Route::get('dashboard/overview', 'api.v1.Dashboard/overview');
     Route::get('question-types', 'api.v1.QuestionType/index');
+
+    Route::post('uploads/sign', 'api.v1.Upload/sign');
+    Route::post('uploads/callback', 'api.v1.Upload/callback');
+
+    Route::get('attachments/:id/signed-url', 'api.v1.Upload/signedUrl');
+    Route::delete('attachments/:id', 'api.v1.Upload/delete');
+
+    Route::post('templates/:id/create-survey', 'api.v1.Template/createSurvey');
+    Route::delete('templates/:id', 'api.v1.Template/delete');
+    Route::get('templates', 'api.v1.Template/index');
+
+    Route::get('surveys/:id/logic/validate', 'api.v1.LogicValidation/check');
+    Route::post('surveys/:id/logic/validate', 'api.v1.LogicValidation/check');
+    Route::post('surveys/:id/save-as-template', 'api.v1.Template/saveAsTemplate');
 
     Route::get('approvals', 'api.v1.Approval/index');
     Route::post('approvals/:id/approve', 'api.v1.Approval/approve');
@@ -78,6 +95,7 @@ Route::group('api/v1', function () {
 Route::group('api/s', function () {
     Route::get('links/:hash', 'api.s.Link/show');
     Route::post('links/:hash/sessions', 'api.s.Link/createSession');
+    Route::get('sessions/:token/attachments/:id/signed-url', 'api.s.Session/attachmentSignedUrl');
     Route::get('sessions/:token/questions', 'api.s.Session/questions');
     Route::get('sessions/:token/answers', 'api.s.Session/answers');
     Route::put('sessions/:token/answers', 'api.s.Session/saveAnswers');

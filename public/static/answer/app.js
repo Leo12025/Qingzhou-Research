@@ -89,6 +89,98 @@
     while (node && node.firstChild) node.removeChild(node.firstChild);
   }
 
+  var RICH_TAGS = {
+    p: 1, strong: 1, b: 1, em: 1, u: 1, span: 1, a: 1, ul: 1, ol: 1,
+    li: 1, br: 1, h3: 1, h4: 1, h5: 1, blockquote: 1, img: 1
+  };
+  var RICH_ALIASES = { b: 'strong', i: 'em', div: 'p', font: 'span' };
+
+  function safeToken(value) {
+    var text = toText(value);
+    return /^[A-Za-z0-9_-]+$/.test(text) ? text : '';
+  }
+
+  function safeLink(value) {
+    var text = toText(value).trim();
+    if (!text) return '';
+    try {
+      var url = new URL(text, window.location.href);
+      if (url.protocol === 'http:' || url.protocol === 'https:') return url.href;
+    } catch (error) { /* 忽略非法链接 */ }
+    return '';
+  }
+
+  function safeImageSrc(value) {
+    var text = toText(value).trim();
+    if (!text) return '';
+    try {
+      var url = new URL(text, window.location.href);
+      if ((url.protocol === 'http:' || url.protocol === 'https:') && url.origin === window.location.origin) return url.href;
+    } catch (error) { /* 忽略外链图片 */ }
+    return '';
+  }
+
+  function appendSafeRichNode(source, target) {
+    if (!source || !target) return;
+    if (source.nodeType === 3) {
+      target.appendChild(document.createTextNode(source.nodeValue || ''));
+      return;
+    }
+    if (source.nodeType !== 1) return;
+    var rawTag = toText(source.tagName).toLowerCase();
+    if (rawTag === 'script' || rawTag === 'iframe' || rawTag === 'object' || rawTag === 'embed' || rawTag === 'style') return;
+    var tag = RICH_ALIASES[rawTag] || rawTag;
+    if (!RICH_TAGS[tag]) {
+      Array.prototype.forEach.call(source.childNodes, function (child) { appendSafeRichNode(child, target); });
+      return;
+    }
+    var node = document.createElement(tag);
+    if (tag === 'a') {
+      var href = safeLink(source.getAttribute('href'));
+      if (href) node.setAttribute('href', href);
+      node.setAttribute('target', '_blank');
+      node.setAttribute('rel', 'noopener noreferrer');
+    }
+    if (tag === 'img') {
+      var attachmentId = safeToken(source.getAttribute('data-attachment-id'));
+      var src = safeImageSrc(source.getAttribute('src'));
+      node.setAttribute('alt', toText(source.getAttribute('alt')));
+      if (attachmentId) {
+        node.setAttribute('data-attachment-id', attachmentId);
+        node.className = 'rich-image';
+        if (!src && state.sessionToken) {
+          node.classList.add('rich-image--pending');
+          api('/api/s/sessions/' + encodeURIComponent(state.sessionToken) + '/attachments/'
+            + encodeURIComponent(attachmentId) + '/signed-url').then(function (data) {
+            if (!node.parentNode || !data || !safeImageSrc(data.url)) return;
+            node.setAttribute('src', data.url);
+            node.classList.remove('rich-image--pending');
+          }).catch(function () { /* 签名地址不可用时保留占位 */ });
+        }
+      }
+      if (src) node.setAttribute('src', src);
+    }
+    target.appendChild(node);
+    if (tag === 'br' || tag === 'img') return;
+    Array.prototype.forEach.call(source.childNodes, function (child) { appendSafeRichNode(child, node); });
+  }
+
+  function renderSafeRich(container, html, fallback) {
+    if (!container) return container;
+    clear(container);
+    var fragment = document.createDocumentFragment();
+    if (typeof DOMParser !== 'undefined') {
+      var doc = new DOMParser().parseFromString(toText(html), 'text/html');
+      var body = doc && doc.body ? doc.body : null;
+      if (body) Array.prototype.forEach.call(body.childNodes, function (child) { appendSafeRichNode(child, fragment); });
+    } else {
+      fragment.appendChild(document.createTextNode(toText(html)));
+    }
+    if (!fragment.firstChild && fallback) fragment.appendChild(document.createTextNode(toText(fallback)));
+    container.appendChild(fragment);
+    return container;
+  }
+
   function uuid() {
     if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
     return 'idem-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
@@ -533,7 +625,7 @@
     var header = el('div', { class: 'hero-card' },
       el('div', { class: 'hero-brand' }, el('span', { class: 'hero-brand-mark', text: '舟' }), el('span', { text: '轻舟调研' })),
       el('h1', { text: toText(link.title) || '在线问卷' }),
-      el('p', { text: toText(link.description) || '感谢您的参与，请按真实情况填写。' }),
+      renderSafeRich(el('p', { class: 'hero-desc' }), toText(link.description), '感谢您的参与，请按真实情况填写。'),
       el('div', { class: 'hero-meta' },
         el('span', { text: toText(link.type) || '问卷' }),
         el('span', { text: (number(link.question_count, visibleQuestions().length)) + ' 道题' }),
@@ -554,12 +646,13 @@
       return card;
     }
 
-    var title = el('h3', { class: 'question-title', text: question.title });
+    var title = el('h3', { class: 'question-title' });
+    renderSafeRich(title, question.title, '未命名题目');
     if (question.required && !NON_ANSWER[question.type]) {
       title.appendChild(el('span', { class: 'required-mark', text: '*' }));
     }
     card.appendChild(title);
-    if (question.description) card.appendChild(el('p', { class: 'question-desc', text: question.description }));
+    if (question.description) card.appendChild(renderSafeRich(el('p', { class: 'question-desc' }), question.description));
 
     var inputHost = el('div');
     appendQuestionInput(inputHost, question, code);
@@ -1046,6 +1139,8 @@
       ));
     }
     if (result.submitted_at) children.push(el('p', { text: '提交时间：' + toText(result.submitted_at) }));
+    var settings = state.settings || {};
+    if (settings.success_text) children.push(renderSafeRich(el('div', { class: 'success-rich' }), settings.success_text));
     var home = el('a', { class: 'button button--primary', href: '/', text: '返回首页' });
     children.push(el('div', { class: 'success-actions' }, home));
     clear(app);

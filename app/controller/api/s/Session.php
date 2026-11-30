@@ -10,6 +10,11 @@ use think\Response;
 
 class Session extends ApiController
 {
+    public function attachmentSignedUrl(string $token, int $id): Response
+    {
+        return $this->success(AnswerService::attachmentSignedUrl($token, $id));
+    }
+
     public function questions(string $token): Response
     {
         return $this->success(AnswerService::questions($token));
