@@ -38,6 +38,7 @@
   var NUMBER_TYPES = { number: 1, rating: 1, slider: 1, calculation: 1 };
   var TEXT_TYPES = { text: 1, textarea: 1, phone: 1, email: 1, url: 1, blank_fill: 1, essay: 1, rich_text: 1 };
   var NON_ANSWER_TYPES = { statement: 1, page_break: 1 };
+  var EXAM_OBJECTIVE_TYPES = { single_choice: 1, multiple_choice: 1, dropdown: 1, list: 1, true_false: 1, image_choice: 1 };
 
   var app = document.getElementById('app');
   var toastRoot = document.getElementById('toastRoot');
@@ -825,6 +826,7 @@
     if (!parts.length || parts[0] === 'overview') return { key: 'overview', title: '概览' };
     if (parts[0] === 'surveys') return { key: 'surveys', title: '问卷管理' };
     if (parts[0] === 'approvals') return { key: 'approvals', title: '审批中心' };
+    if (parts[0] === 'grading') return { key: 'grading', id: parts[1] || '', title: '阅卷中心' };
     if (parts[0] === 'templates') return { key: 'templates', title: '模板中心' };
     if (parts[0] === 'survey' && parts[2] === 'edit') return { key: 'edit', id: parts[1], title: '编辑问卷' };
     if (parts[0] === 'survey' && parts[2] === 'stats') return { key: 'stats', id: parts[1], title: '问卷统计' };
@@ -887,6 +889,7 @@
       { key: 'overview', hash: '#/overview', label: '数据概览' },
       { key: 'surveys', hash: '#/surveys', label: '问卷管理' },
       { key: 'approvals', hash: '#/approvals', label: '审批中心' },
+      { key: 'grading', hash: '#/grading', label: '阅卷中心' },
       { key: 'templates', hash: '#/templates', label: '模板中心' }
     ].forEach(function (item) {
       var link = el('button', {
@@ -967,6 +970,7 @@
       else if (route.key === 'stats') renderStats(content, route.id, serial);
       else if (route.key === 'channels') renderChannels(content, route.id, serial);
       else if (route.key === 'approvals') renderApprovals(content, serial);
+      else if (route.key === 'grading') renderGrading(content, route.id, serial);
       else if (route.key === 'templates') renderTemplates(content, serial);
     }).catch(function (error) {
       if (serial !== state.routeSerial) return;
@@ -2121,8 +2125,70 @@
       form.appendChild(renderSettingsFields(question));
       form.appendChild(renderValidationRules(question));
       if (OPTION_TYPES[question.type]) form.appendChild(renderOptionEditor(question));
+      form.appendChild(renderExamQuestionSettings(question));
 
       right.appendChild(form);
+    }
+
+    function renderExamQuestionSettings(question) {
+      if (NON_ANSWER_TYPES[question.type]) return null;
+      var exam = question.settings.exam && typeof question.settings.exam === 'object' ? question.settings.exam : {};
+      question.settings.exam = exam;
+      var wrapper = el('div', { class: 'property-form exam-grading' });
+      wrapper.appendChild(el('h4', { class: 'panel-heading exam-section-title', text: '考试判分' }));
+
+      var score = el('input', {
+        class: 'input',
+        type: 'number',
+        min: '0',
+        value: exam.score === undefined || exam.score === null ? '' : exam.score
+      });
+      score.addEventListener('input', function () {
+        if (score.value === '') delete exam.score;
+        else exam.score = number(score.value, 0);
+        markDirty();
+      });
+      wrapper.appendChild(el('div', { class: 'field' }, el('label', { text: '分值' }), score));
+
+      if (EXAM_OBJECTIVE_TYPES[question.type]) {
+        var answer = el('input', {
+          class: 'input',
+          type: 'text',
+          value: exam.answer === undefined || exam.answer === null ? '' : exam.answer,
+          placeholder: '例如 A / A,B / true'
+        });
+        answer.addEventListener('input', function () {
+          if (answer.value === '') delete exam.answer;
+          else exam.answer = answer.value.trim();
+          markDirty();
+        });
+        wrapper.appendChild(el('div', { class: 'field' }, el('label', { text: '正确答案（客观题）' }), answer));
+      }
+
+      var points = el('input', {
+        class: 'input',
+        type: 'text',
+        value: Array.isArray(exam.knowledge_points) ? exam.knowledge_points.join(',') : toText(exam.knowledge_points),
+        placeholder: '多个知识点用逗号分隔'
+      });
+      points.addEventListener('input', function () {
+        var list = points.value.split(/[,，]/).map(function (item) { return item.trim(); }).filter(function (item) { return item !== ''; });
+        if (list.length) exam.knowledge_points = list;
+        else delete exam.knowledge_points;
+        markDirty();
+      });
+      wrapper.appendChild(el('div', { class: 'field' }, el('label', { text: '知识点' }), points));
+
+      var manual = el('input', {
+        type: 'checkbox',
+        checked: exam.manual_grading === undefined ? !EXAM_OBJECTIVE_TYPES[question.type] : !!exam.manual_grading
+      });
+      manual.addEventListener('change', function () { exam.manual_grading = manual.checked; markDirty(); });
+      wrapper.appendChild(el('label', { class: 'switch-row' },
+        el('span', { text: '人工阅卷' }),
+        el('span', { class: 'switch' }, manual, el('i'))
+      ));
+      return wrapper;
     }
 
     function renderSurveyProperties() {
@@ -2130,26 +2196,31 @@
       right.appendChild(el('p', { class: 'panel-note', text: '未选中题目时显示问卷级设置' }));
       var form = el('div', { class: 'property-form' });
 
-      function setSetting(key, value) {
-        if (value === '' || value === null || value === undefined) delete editor.draft.settings[key];
-        else editor.draft.settings[key] = value;
+      function setSetting(key, value, target) {
+        var settings = target || editor.draft.settings;
+        if (value === '' || value === null || value === undefined) delete settings[key];
+        else settings[key] = value;
         markDirty();
       }
 
-      function appendText(label, key, type, placeholder) {
+      function appendText(label, key, type, placeholder, target, host) {
+        var settings = target || editor.draft.settings;
+        var parent = host || form;
         var input = el('input', {
           class: 'input',
           type: type || 'text',
-          value: editor.draft.settings[key] === undefined ? '' : editor.draft.settings[key],
+          value: settings[key] === undefined ? '' : settings[key],
           placeholder: placeholder || ''
         });
-        input.addEventListener('input', function () { setSetting(key, input.value.trim()); });
-        form.appendChild(el('div', { class: 'field' }, el('label', { text: label }), input));
+        input.addEventListener('input', function () { setSetting(key, input.value.trim(), target); });
+        parent.appendChild(el('div', { class: 'field' }, el('label', { text: label }), input));
         return input;
       }
 
-      function appendNumber(label, key) {
-        var value = editor.draft.settings[key];
+      function appendNumber(label, key, target, host) {
+        var settings = target || editor.draft.settings;
+        var parent = host || form;
+        var value = settings[key];
         var input = el('input', {
           class: 'input',
           type: 'number',
@@ -2157,29 +2228,33 @@
           value: value === undefined || value === null ? '' : value
         });
         input.addEventListener('input', function () {
-          setSetting(key, input.value === '' ? '' : number(input.value, 0));
+          setSetting(key, input.value === '' ? '' : number(input.value, 0), target);
         });
-        form.appendChild(el('div', { class: 'field' }, el('label', { text: label }), input));
+        parent.appendChild(el('div', { class: 'field' }, el('label', { text: label }), input));
       }
 
-      function appendSwitch(label, key, defaultValue) {
-        var checked = editor.draft.settings[key] === undefined ? defaultValue : !!editor.draft.settings[key];
+      function appendSwitch(label, key, defaultValue, target, host) {
+        var settings = target || editor.draft.settings;
+        var parent = host || form;
+        var checked = settings[key] === undefined ? defaultValue : !!settings[key];
         var input = el('input', { type: 'checkbox', checked: checked });
-        input.addEventListener('change', function () { setSetting(key, input.checked); });
-        form.appendChild(el('label', { class: 'switch-row' },
+        input.addEventListener('change', function () { setSetting(key, input.checked, target); });
+        parent.appendChild(el('label', { class: 'switch-row' },
           el('span', { text: label }),
           el('span', { class: 'switch' }, input, el('i'))
         ));
       }
 
-      function appendDatetime(label, key) {
+      function appendDatetime(label, key, target, host) {
+        var settings = target || editor.draft.settings;
+        var parent = host || form;
         var input = el('input', {
           class: 'input',
           type: 'datetime-local',
-          value: toDatetimeLocal(editor.draft.settings[key])
+          value: toDatetimeLocal(settings[key])
         });
-        input.addEventListener('change', function () { setSetting(key, fromDatetimeLocal(input.value)); });
-        form.appendChild(el('div', { class: 'field' }, el('label', { text: label }), input));
+        input.addEventListener('change', function () { setSetting(key, fromDatetimeLocal(input.value), target); });
+        parent.appendChild(el('div', { class: 'field' }, el('label', { text: label }), input));
       }
 
       var descriptionField = createRichField({
@@ -2202,7 +2277,11 @@
         if (editor.draft.type === item.value) option.selected = true;
         type.appendChild(option);
       });
-      type.addEventListener('change', function () { editor.draft.type = type.value; markDirty(); });
+      type.addEventListener('change', function () {
+        editor.draft.type = type.value;
+        markDirty();
+        renderProperties();
+      });
       form.appendChild(el('div', { class: 'field' }, el('label', { text: '场景类型' }), type));
 
       appendDatetime('开始时间', 'start_at');
@@ -2254,6 +2333,45 @@
         setSetting('theme', nextTheme);
       });
       form.appendChild(el('div', { class: 'field' }, el('label', { text: '主题颜色' }), color));
+
+      if (editor.draft.type === 'exam') {
+        var exam = editor.draft.settings.exam && typeof editor.draft.settings.exam === 'object' ? editor.draft.settings.exam : {};
+        editor.draft.settings.exam = exam;
+        form.appendChild(el('h4', { class: 'panel-heading exam-section-title', text: '考试参数' }));
+        appendNumber('考试时长（分钟）', 'duration_min', exam);
+        appendNumber('及格分', 'pass_score', exam);
+        appendNumber('总分', 'total_score', exam);
+        appendNumber('抽题数', 'sample_count', exam);
+        appendSwitch('随机题序', 'shuffle_questions', false, exam);
+        appendSwitch('随机选项', 'shuffle_options', false, exam);
+        appendNumber('最大尝试次数', 'max_attempts', exam);
+
+        var release = el('select', { class: 'select' });
+        var currentRelease = toText(exam.result_release) || 'immediate';
+        [
+          { value: 'immediate', name: '交卷后立即释放' },
+          { value: 'manual', name: '人工阅卷后释放' },
+          { value: 'scheduled', name: '定时释放' }
+        ].forEach(function (item) {
+          var option = el('option', { value: item.value, text: item.name });
+          if (currentRelease === item.value) option.selected = true;
+          release.appendChild(option);
+        });
+        release.addEventListener('change', function () {
+          setSetting('result_release', release.value, exam);
+          renderReleaseTime();
+        });
+        form.appendChild(el('div', { class: 'field' }, el('label', { text: '结果释放方式' }), release));
+
+        var releaseHost = el('div');
+        form.appendChild(releaseHost);
+        function renderReleaseTime() {
+          clear(releaseHost);
+          if (release.value !== 'scheduled') return;
+          appendDatetime('释放时间', 'release_at', exam, releaseHost);
+        }
+        renderReleaseTime();
+      }
 
       right.appendChild(form);
     }
@@ -3285,14 +3403,33 @@
     var table = el('table');
     var tbody = el('tbody');
     var items = Array.isArray(data.items) ? data.items : (Array.isArray(data.responses) ? data.responses : []);
-    if (!items.length) tbody.appendChild(el('tr', {}, el('td', {}, el('div', { class: 'empty', text: '暂无答卷明细' }))));
+    var hasExamInfo = items.some(responseHasExamInfo);
+    var headerCells = [
+      el('th', { text: '答卷' }),
+      el('th', { text: '答案摘要' })
+    ];
+    if (hasExamInfo) {
+      headerCells.push(el('th', { text: '成绩' }));
+      headerCells.push(el('th', { text: '阅卷状态' }));
+    }
+    headerCells.push(el('th', { text: '状态' }));
+    headerCells.push(el('th', { text: '提交时间' }));
+    table.appendChild(el('thead', {}, el('tr', {}, headerCells)));
+    if (!items.length) {
+      tbody.appendChild(el('tr', {}, el('td', { colspan: hasExamInfo ? '6' : '4' }, el('div', { class: 'empty', text: '暂无答卷明细' }))));
+    }
     items.forEach(function (item) {
-      tbody.appendChild(el('tr', {},
+      var cells = [
         el('td', { text: '#' + (item.id || item.record_id || '—') }),
-        el('td', { text: summarizeAnswers(item.answers) }),
-        el('td', { text: item.status || 'valid' }),
-        el('td', { class: 'muted', text: formatDate(item.submitted_at || item.created_at) })
-      ));
+        el('td', { text: summarizeAnswers(item.answers) })
+      ];
+      if (hasExamInfo) {
+        cells.push(el('td', { text: responseScoreText(item) }));
+        cells.push(el('td', {}, responseGradingBadge(item)));
+      }
+      cells.push(el('td', { text: item.status || 'valid' }));
+      cells.push(el('td', { class: 'muted', text: formatDate(item.submitted_at || item.created_at) }));
+      tbody.appendChild(el('tr', {}, cells));
     });
     table.appendChild(tbody);
     tableWrap.appendChild(table);
@@ -3322,6 +3459,46 @@
     }).catch(function (error) { showError(error); });
   }
 
+  function responseExam(item) {
+    return item && item.exam && typeof item.exam === 'object' ? item.exam : {};
+  }
+
+  function responseHasExamInfo(item) {
+    var exam = responseExam(item);
+    return (item.score !== undefined && item.score !== null)
+      || !!item.review_status || !!item.grading_status
+      || exam.score !== undefined || exam.release_status !== undefined
+      || exam.review_status !== undefined || exam.grading_status !== undefined;
+  }
+
+  function responseScoreText(item) {
+    var exam = responseExam(item);
+    var score = item.score !== undefined && item.score !== null ? item.score : exam.score;
+    if (score === undefined || score === null || score === '') return '—';
+    var total = item.total_score !== undefined && item.total_score !== null ? item.total_score : exam.total_score;
+    return String(score) + (total !== undefined && total !== null ? ' / ' + String(total) : '');
+  }
+
+  function responseGradingText(item) {
+    var exam = responseExam(item);
+    var status = item.review_status || item.grading_status || item.exam_status
+      || exam.release_status || exam.review_status || exam.grading_status;
+    var map = {
+      released: '已释放', pending_review: '待人工阅卷', scheduled: '定时释放',
+      graded: '已阅卷', reviewed: '已阅卷', scored: '已阅卷',
+      pending: '待阅卷', submitted: '已提交'
+    };
+    var text = toText(status).toLowerCase();
+    return map[text] || toText(status) || '未阅卷';
+  }
+
+  function responseGradingBadge(item) {
+    var text = responseGradingText(item);
+    var kind = (text === '已释放' || text === '已阅卷' || text === '已提交') ? 'collecting'
+      : (text === '定时释放' ? 'closed' : 'pending');
+    return el('span', { class: 'badge badge--' + kind, text: text });
+  }
+
   function summarizeAnswers(answers) {
     if (!Array.isArray(answers) || !answers.length) return '无答案';
     return answers.slice(0, 4).map(function (answer) {
@@ -3335,6 +3512,201 @@
       }
       return (answer.question_code || 'Q') + ':' + toText(value);
     }).join(' · ');
+  }
+
+  /* ---------- 阅卷中心 ---------- */
+
+  function renderGrading(content, examId, serial) {
+    var toolbar = el('div', { class: 'toolbar' });
+    var examSelect = el('select', { class: 'select' });
+    examSelect.addEventListener('change', function () {
+      if (examSelect.value) navigate('#/grading/' + encodeURIComponent(examSelect.value));
+    });
+    var refresh = el('button', { class: 'button', type: 'button', text: '刷新' });
+    refresh.addEventListener('click', renderRoute);
+    toolbar.appendChild(el('div', { class: 'field field--grow' }, el('label', { text: '考试' }), examSelect));
+    toolbar.appendChild(el('div', { class: 'toolbar-actions' }, refresh));
+    content.appendChild(toolbar);
+    var host = el('div');
+    content.appendChild(host);
+
+    function fillExams(surveys) {
+      clear(examSelect);
+      examSelect.appendChild(el('option', { value: '', text: '请选择考试' }));
+      surveys.forEach(function (survey) {
+        var option = el('option', { value: survey.id, text: toText(survey.title) || ('考试 ' + survey.id) });
+        if (String(survey.id) === String(examId)) option.selected = true;
+        examSelect.appendChild(option);
+      });
+      var known = surveys.some(function (survey) { return String(survey.id) === String(examId); });
+      if (examId && !known) examSelect.appendChild(el('option', { value: examId, text: '考试 ' + examId, selected: true }));
+    }
+
+    function isPendingReview(item) {
+      if (item.review_score !== undefined && item.review_score !== null) return false;
+      var status = toText(item.status).toLowerCase();
+      return status !== 'graded' && status !== 'reviewed' && status !== 'scored' && status !== 'released';
+    }
+
+    function reviewStatusText(item) {
+      var status = toText(item.status).toLowerCase();
+      var map = { pending: '待阅卷', reviewing: '阅卷中', graded: '已阅卷', reviewed: '已阅卷', scored: '已阅卷', released: '已释放', submitted: '已提交' };
+      return map[status] || (isPendingReview(item) ? '待阅卷' : '已阅卷');
+    }
+
+    function renderReviewSummary(items, attemptTotal) {
+      var pending = items.filter(isPendingReview).length;
+      var card = el('section', { class: 'card grading-summary' },
+        el('div', { class: 'card-head' },
+          el('h2', { class: 'card-title', text: '阅卷概览' }),
+          el('span', { class: 'muted', text: '共 ' + items.length + ' 条作答' })
+        )
+      );
+      card.appendChild(el('div', { class: 'card-body grading-summary-body' },
+        el('div', {}, el('strong', { text: String(pending) }), el('span', { text: '待阅卷' })),
+        el('div', {}, el('strong', { text: String(items.length - pending) }), el('span', { text: '已阅卷' })),
+        el('div', {}, el('strong', { text: String(attemptTotal) }), el('span', { text: '考试场次' }))
+      ));
+      return card;
+    }
+
+    function renderReviewList(title, items, reload) {
+      var card = el('section', { class: 'card grading-list' },
+        el('div', { class: 'card-head' },
+          el('h2', { class: 'card-title', text: title }),
+          el('span', { class: 'muted', text: items.length + ' 条' })
+        )
+      );
+      var tableWrap = el('div', { class: 'table-wrap', style: { border: '0' } });
+      var table = el('table');
+      table.appendChild(el('thead', {}, el('tr', {},
+        el('th', { text: '题目' }),
+        el('th', { text: '场次' }),
+        el('th', { text: '作答' }),
+        el('th', { text: '分值' }),
+        el('th', { text: '得分 / 状态' }),
+        el('th', { text: '提交时间' }),
+        el('th', { text: '操作' })
+      )));
+      var tbody = el('tbody');
+      if (!items.length) {
+        tbody.appendChild(el('tr', {}, el('td', { colspan: '7' }, el('div', { class: 'empty', text: '暂无' + title + '记录' }))));
+      }
+      items.forEach(function (item) {
+        var gradeButton = el('button', {
+          class: 'button button--small button--primary',
+          type: 'button',
+          text: isPendingReview(item) ? '评分' : '重评'
+        });
+        gradeButton.addEventListener('click', function () { openGradingModal(item, reload); });
+        var reviewScore = item.review_score === undefined || item.review_score === null ? '—' : String(item.review_score);
+        tbody.appendChild(el('tr', {},
+          el('td', { class: 'cell-title' },
+            el('strong', { text: toText(item.question_code) || '题目' }),
+            el('small', { text: toText(item.title) })
+          ),
+          el('td', { text: (item.attempt_no === undefined || item.attempt_no === null ? '—' : '第 ' + item.attempt_no + ' 次') + ' · #' + toText(item.attempt_id) }),
+          el('td', { class: 'grading-answer', text: toText(item.answer) || '—' }),
+          el('td', { text: item.max_score === undefined || item.max_score === null ? '—' : String(item.max_score) }),
+          el('td', {}, el('div', { class: 'grading-score' },
+            el('strong', { text: reviewScore }),
+            el('span', { class: 'badge badge--' + (isPendingReview(item) ? 'pending' : 'collecting'), text: reviewStatusText(item) })
+          )),
+          el('td', { class: 'muted', text: formatDate(item.submitted_at) }),
+          el('td', {}, el('div', { class: 'cell-actions' }, gradeButton))
+        ));
+      });
+      table.appendChild(tbody);
+      tableWrap.appendChild(table);
+      card.appendChild(tableWrap);
+      return card;
+    }
+
+    function openGradingModal(item, reload) {
+      var errorNode = el('div', { class: 'form-error' });
+      var max = item.max_score === undefined || item.max_score === null ? null : number(item.max_score, 0);
+      var score = el('input', {
+        class: 'input',
+        type: 'number',
+        min: '0',
+        step: '0.5',
+        value: item.review_score === undefined || item.review_score === null ? '' : item.review_score,
+        placeholder: max === null ? '请输入分数' : ('0 - ' + max)
+      });
+      if (max !== null) score.setAttribute('max', String(max));
+      var comment = el('textarea', { class: 'textarea', value: toText(item.comment), placeholder: '评语（选填）' });
+      var body = el('div', { class: 'modal-form grading-form' },
+        el('p', { class: 'field-hint', text: toText(item.question_code) + ' · ' + toText(item.title) }),
+        el('div', { class: 'field' }, el('label', { text: '得分' }), score),
+        el('div', { class: 'field' }, el('label', { text: '评语' }), comment),
+        errorNode
+      );
+      openModal({
+        title: '评分 · ' + (toText(item.question_code) || '题目'),
+        body: body,
+        confirmText: '提交评分',
+        onConfirm: function () {
+          clear(errorNode);
+          if (score.value === '') {
+            errorNode.appendChild(el('div', { class: 'form-error', text: '请填写得分' }));
+            return false;
+          }
+          var value = number(score.value, -1);
+          if (value < 0 || (max !== null && value > max)) {
+            errorNode.appendChild(el('div', { class: 'form-error', text: max === null ? '得分不能为负数' : ('得分需在 0 - ' + max + ' 之间') }));
+            return false;
+          }
+          return api('/api/v1/exam-attempts/' + encodeURIComponent(item.attempt_id) + '/grade', {
+            method: 'POST',
+            body: { items: [{ id: item.id, score: value, comment: comment.value.trim() }] }
+          }).then(function () {
+            toast('评分已提交', 'success');
+            reload();
+          });
+        }
+      });
+    }
+
+    function load() {
+      if (!examId) {
+        clear(host);
+        host.appendChild(el('div', { class: 'empty', text: '请选择一场考试查看阅卷任务' }));
+        return;
+      }
+      clear(host);
+      host.appendChild(loadingNode());
+      Promise.all([
+        api('/api/v1/exams/' + encodeURIComponent(examId) + '/review-items'),
+        api('/api/v1/exams/' + encodeURIComponent(examId) + '/attempts').catch(function () { return null; })
+      ]).then(function (results) {
+        if (serial !== state.routeSerial) return;
+        var payload = results[0] || {};
+        var items = Array.isArray(payload.items) ? payload.items : [];
+        var attemptsData = results[1] || {};
+        var attempts = Array.isArray(attemptsData) ? attemptsData : (Array.isArray(attemptsData.items) ? attemptsData.items : []);
+        var attemptTotal = attemptsData.total !== undefined ? number(attemptsData.total, 0) : attempts.length;
+        clear(host);
+        host.appendChild(renderReviewSummary(items, attemptTotal));
+        host.appendChild(renderReviewList('待阅卷', items.filter(isPendingReview), load));
+        host.appendChild(renderReviewList('已阅', items.filter(function (item) { return !isPendingReview(item); }), load));
+      }).catch(function (error) {
+        if (serial !== state.routeSerial) return;
+        clear(host);
+        host.appendChild(pageError(error, load));
+      });
+    }
+
+    api('/api/v1/surveys?type=exam&per_page=100&page=1').then(function (data) {
+      if (serial !== state.routeSerial) return;
+      var surveys = Array.isArray(data) ? data : (data && Array.isArray(data.items) ? data.items : []);
+      fillExams(surveys);
+      load();
+    }).catch(function (error) {
+      if (serial !== state.routeSerial) return;
+      fillExams([]);
+      load();
+      toast(errorMessage(error), 'warning');
+    });
   }
 
   /* ---------- 审批 ---------- */

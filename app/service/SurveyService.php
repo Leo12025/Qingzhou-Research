@@ -280,6 +280,10 @@ final class SurveyService
             'created_at' => $now,
         ]);
 
+        if ((string) ($survey['type'] ?? '') === 'exam') {
+            ExamService::syncPaper($surveyId, (int) $survey['team_id'], $draft);
+        }
+
         Db::table('surveys')->where('id', $surveyId)->update([
             'status' => 'collecting',
             'current_version_id' => $versionId,

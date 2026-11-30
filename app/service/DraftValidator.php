@@ -21,6 +21,14 @@ final class DraftValidator
         'date_before' => '日期不能晚于限定时间',
     ];
 
+    public const OBJECTIVE_EXAM_TYPES = [
+        'single_choice',
+        'multiple_choice',
+        'true_false',
+        'blank_fill',
+        'calculation',
+    ];
+
     public static function normalize(array $draft): array
     {
         $errors = [];
@@ -124,7 +132,8 @@ final class DraftValidator
                         is_array($rawQuestion['settings'] ?? null) ? $rawQuestion['settings'] : [],
                         $questionType,
                         $code,
-                        $errors
+                        $errors,
+                        $type === 'exam'
                     ),
                     'options' => $options,
                 ];
@@ -153,6 +162,16 @@ final class DraftValidator
         } elseif (isset($settings['success_text'])) {
             $settings['success_text'] = HtmlSanitizer::clean((string) $settings['success_text']);
         }
+        if ($type === 'exam') {
+            $rawExam = $settings['exam'] ?? [];
+            $settings['exam'] = self::normalizeExamSettings(
+                is_array($rawExam) ? $rawExam : [],
+                $errors
+            );
+            if (!is_array($rawExam)) {
+                $errors['settings'][] = 'settings.exam 必须是数组';
+            }
+        }
 
         if ($errors !== []) {
             throw ApiException::validation('草稿结构校验失败', $errors);
@@ -172,7 +191,8 @@ final class DraftValidator
         array $settings,
         string $questionType,
         string $code,
-        array &$errors
+        array &$errors,
+        bool $exam = false
     ): array {
         $rawRules = $settings['validation_rules'] ?? [];
         if (!is_array($rawRules)) {
@@ -187,8 +207,195 @@ final class DraftValidator
         $settings['validation_rules'] = $rules;
         $settings['sensitive'] = (bool) ($settings['sensitive'] ?? false)
             || CryptoService::isSensitive($questionType);
+        if ($exam) {
+            $rawExam = $settings['exam'] ?? [];
+            $settings['exam'] = self::normalizeQuestionExamSettings(
+                is_array($rawExam) ? $rawExam : [],
+                $questionType,
+                $code,
+                $errors
+            );
+        }
 
         return $settings;
+    }
+
+    private static function normalizeExamSettings(array $exam, array &$errors): array
+    {
+        $duration = self::positiveIntOrNull($exam['duration_min'] ?? null, 'settings.exam.duration_min', $errors);
+        $passScore = self::numberAtLeast($exam['pass_score'] ?? 0, 0, 'settings.exam.pass_score', $errors);
+        $totalScore = self::numberAtLeast($exam['total_score'] ?? 100, 0, 'settings.exam.total_score', $errors);
+        if ($totalScore !== null && $totalScore <= 0) {
+            $errors['settings'][] = 'settings.exam.total_score 必须大于 0';
+            $totalScore = null;
+        }
+
+        $sampleCount = self::positiveIntOrNull($exam['sample_count'] ?? null, 'settings.exam.sample_count', $errors);
+        $shuffleQuestions = self::normalizeBool($exam['shuffle_questions'] ?? false, 'settings.exam.shuffle_questions', $errors);
+        $shuffleOptions = self::normalizeBool($exam['shuffle_options'] ?? false, 'settings.exam.shuffle_options', $errors);
+        $maxAttempts = self::intAtLeast($exam['max_attempts'] ?? 1, 1, 'settings.exam.max_attempts', $errors);
+
+        $release = strtolower(trim((string) ($exam['result_release'] ?? 'immediate')));
+        if (!in_array($release, ['immediate', 'manual', 'scheduled'], true)) {
+            $errors['settings'][] = 'settings.exam.result_release 只能是 immediate/manual/scheduled';
+            $release = 'immediate';
+        }
+        $releaseAt = self::datetimeOrNull($exam['release_at'] ?? null, 'settings.exam.release_at', $errors);
+        if ($release === 'scheduled' && $releaseAt === null) {
+            $errors['settings'][] = 'settings.exam.scheduled 时必须设置 release_at';
+        }
+
+        return [
+            'duration_min' => $duration,
+            'pass_score' => $passScore ?? 0.0,
+            'total_score' => $totalScore ?? 100.0,
+            'sample_count' => $sampleCount,
+            'shuffle_questions' => $shuffleQuestions,
+            'shuffle_options' => $shuffleOptions,
+            'max_attempts' => $maxAttempts ?? 1,
+            'result_release' => $release,
+            'release_at' => $releaseAt,
+        ];
+    }
+
+    private static function normalizeQuestionExamSettings(
+        array $exam,
+        string $questionType,
+        string $code,
+        array &$errors
+    ): array {
+        $score = self::numberAtLeast($exam['score'] ?? 1, 0, $code . '.settings.exam.score', $errors);
+
+        $rawAnswer = $exam['answer'] ?? '';
+        $answer = '';
+        if (is_array($rawAnswer) || is_object($rawAnswer)) {
+            $errors['questions'][] = $code . ' 的 settings.exam.answer 必须是字符串';
+        } elseif (is_scalar($rawAnswer)) {
+            $answer = trim((string) $rawAnswer);
+        } else {
+            $errors['questions'][] = $code . ' 的 settings.exam.answer 必须是字符串';
+        }
+
+        $points = [];
+        $rawPoints = $exam['knowledge_points'] ?? [];
+        if (!is_array($rawPoints)) {
+            $errors['questions'][] = $code . ' 的 settings.exam.knowledge_points 必须是数组';
+        } else {
+            foreach ($rawPoints as $point) {
+                if (is_scalar($point)) {
+                    $point = trim((string) $point);
+                    if ($point !== '') {
+                        $points[] = $point;
+                    }
+                }
+            }
+        }
+
+        $manualDefault = !in_array($questionType, self::OBJECTIVE_EXAM_TYPES, true);
+        $manual = array_key_exists('manual_grading', $exam)
+            ? self::normalizeBool(
+                $exam['manual_grading'],
+                $code . '.settings.exam.manual_grading',
+                $errors,
+                $manualDefault
+            )
+            : $manualDefault;
+        if ($manualDefault) {
+            $manual = true;
+        }
+
+        $rawAnalysis = $exam['analysis'] ?? null;
+        $analysis = null;
+        if (is_scalar($rawAnalysis)) {
+            $analysis = trim((string) $rawAnalysis);
+            $analysis = $analysis === '' ? null : $analysis;
+        }
+
+        return [
+            'score' => $score ?? 1.0,
+            'answer' => $answer,
+            'knowledge_points' => array_values(array_unique($points)),
+            'manual_grading' => $manual,
+            'analysis' => $analysis,
+        ];
+    }
+
+    private static function positiveIntOrNull(mixed $value, string $label, array &$errors): ?int
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+        if (is_bool($value) || !is_scalar($value) || !is_numeric($value)
+            || (float) $value != (float) (int) $value || (int) $value <= 0) {
+            $errors['settings'][] = $label . ' 必须是正整数或 null';
+            return null;
+        }
+
+        return (int) $value;
+    }
+
+    private static function intAtLeast(mixed $value, int $min, string $label, array &$errors): ?int
+    {
+        if (is_bool($value) || !is_scalar($value) || !is_numeric($value)
+            || (float) $value != (float) (int) $value || (int) $value < $min) {
+            $errors['settings'][] = $label . ' 必须是大于等于 ' . $min . ' 的整数';
+            return null;
+        }
+
+        return (int) $value;
+    }
+
+    private static function numberAtLeast(mixed $value, float $min, string $label, array &$errors): ?float
+    {
+        $bucket = str_starts_with($label, 'settings.') ? 'settings' : 'questions';
+        if (is_bool($value) || !is_scalar($value) || trim((string) $value) === '' || !is_numeric($value)) {
+            $errors[$bucket][] = $label . ' 必须是数字';
+            return null;
+        }
+        if ((float) $value < $min) {
+            $errors[$bucket][] = $label . ' 不能小于 ' . $min;
+            return null;
+        }
+
+        return (float) $value;
+    }
+
+    private static function normalizeBool(mixed $value, string $label, array &$errors, bool $fallback = false): bool
+    {
+        if (is_bool($value)) {
+            return $value;
+        }
+        if (is_int($value) && in_array($value, [0, 1], true)) {
+            return $value === 1;
+        }
+        if (is_string($value)) {
+            $normalized = strtolower(trim($value));
+            if (in_array($normalized, ['1', 'true', 'yes', 'on'], true)) {
+                return true;
+            }
+            if (in_array($normalized, ['0', 'false', 'no', 'off', ''], true)) {
+                return false;
+            }
+        }
+        if (is_float($value) && in_array((float) $value, [0.0, 1.0], true)) {
+            return (float) $value === 1.0;
+        }
+
+        $errors[str_starts_with($label, 'settings.') ? 'settings' : 'questions'][] = $label . ' 必须是布尔值';
+        return $fallback;
+    }
+
+    private static function datetimeOrNull(mixed $value, string $label, array &$errors): ?string
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+        if (!is_string($value) || trim($value) === '' || strtotime($value) === false) {
+            $errors['settings'][] = $label . ' 必须是合法日期时间';
+            return null;
+        }
+
+        return date('Y-m-d H:i:s', (int) strtotime($value));
     }
 
     private static function rulesFromLegacySettings(array $settings, string $code, array &$errors): array

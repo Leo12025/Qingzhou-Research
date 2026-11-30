@@ -85,6 +85,10 @@ Route::group('api/v1', function () {
     Route::post('surveys/:id/close', 'api.v1.Survey/close');
     Route::post('surveys/:id/duplicate', 'api.v1.Survey/duplicate');
     Route::post('surveys/:id/withdraw-approval', 'api.v1.Survey/withdrawApproval');
+    Route::get('exams/:id/review-items', 'api.v1.Exam/reviewItems');
+    Route::get('exams/:id/attempts', 'api.v1.Exam/attempts');
+    Route::post('exam-attempts/:id/grade', 'api.v1.ExamAttempt/grade');
+    Route::get('exam-attempts/:id/report', 'api.v1.ExamAttempt/report');
     Route::delete('surveys/:id', 'api.v1.Survey/delete');
     Route::get('surveys/:id', 'api.v1.Survey/read');
     Route::get('surveys', 'api.v1.Survey/index');
@@ -105,6 +109,7 @@ Route::group('api/s', function () {
     Route::put('sessions/:token/answers', 'api.s.Session/saveAnswers');
     Route::post('sessions/:token/submit', 'api.s.Session/submit');
     Route::get('sessions/:token/result', 'api.s.Session/result');
+    Route::post('sessions/:token/events', 'api.s.ExamEvent/record');
 })->middleware([
     \app\middleware\Idempotency::class,
 ]);

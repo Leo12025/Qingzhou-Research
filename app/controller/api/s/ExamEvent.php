@@ -1,0 +1,19 @@
+<?php
+
+declare(strict_types=1);
+
+namespace app\controller\api\s;
+
+use app\controller\ApiController;
+use app\service\ExamService;
+use think\Response;
+
+class ExamEvent extends ApiController
+{
+    public function record(string $token): Response
+    {
+        $type = trim((string) $this->request->param('type', ''));
+
+        return $this->success(ExamService::recordEvent($token, $type));
+    }
+}

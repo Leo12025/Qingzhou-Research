@@ -313,6 +313,20 @@ tr:last-child td { border-bottom: 0; }
 .trend-chart .trend-dot { fill: #fff; stroke: var(--brand); stroke-width: 2; }
 .trend-labels { display: flex; justify-content: space-between; color: #98a2b3; font-size: 10px; margin-top: 4px; }
 
+/* 考试参数与阅卷中心 */
+.exam-section-title { margin-top: 6px; padding-top: 12px; border-top: 1px dashed var(--line); color: var(--brand-dark); }
+.exam-grading { margin-top: 6px; }
+.grading-summary { margin-bottom: 16px; }
+.grading-summary-body { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.grading-summary-body > div { padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: #fbfcfe; }
+.grading-summary-body strong { display: block; font-size: 22px; }
+.grading-summary-body span { color: var(--muted); font-size: 12px; }
+.grading-list { margin-bottom: 16px; }
+.grading-answer { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #475467; }
+.grading-score { display: flex; align-items: center; gap: 8px; }
+.grading-score strong { font-size: 14px; }
+.grading-form .field-hint { word-break: break-word; }
+
 /* Toast 与弹窗 */
 .toast-root { position: fixed; z-index: 200; top: 18px; right: 18px; display: grid; gap: 10px; width: min(360px, calc(100vw - 36px)); pointer-events: none; }
 .toast { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-left: 4px solid var(--brand); border-radius: 10px; background: #fff; box-shadow: var(--shadow-md); font-size: 13px; line-height: 1.5; pointer-events: auto; animation: toast-in .2s ease; }
@@ -371,6 +385,7 @@ tr:last-child td { border-bottom: 0; }
   .template-grid { grid-template-columns: 1fr; }
   .logic-row { grid-template-columns: 1fr 1fr; }
   .logic-row .icon-button { justify-self: end; }
+  .grading-summary-body { grid-template-columns: 1fr; }
   .group-head { flex-wrap: wrap; }
   .group-head .input { flex-basis: 100%; }
 }

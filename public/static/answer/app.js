@@ -36,7 +36,15 @@
     progressFill: null,
     progressText: null,
     submitButton: null,
-    startedAt: Date.now()
+    startedAt: Date.now(),
+    exam: null,
+    examTimer: null,
+    examDeadline: 0,
+    examExpired: false,
+    cheatCount: 0,
+    cheatNode: null,
+    countdownNode: null,
+    submitLabel: '提交答卷'
   };
 
   function toText(value) {
@@ -467,6 +475,7 @@
 
   function init() {
     if (app) app.addEventListener('click', onRichImageClick);
+    registerAntiCheat();
     if (!shareHash) {
       renderBlock('链接无效', '请在正确的问卷链接中打开本页。');
       return;
@@ -489,6 +498,69 @@
       renderBlock('无法打开问卷', errorMessage(error), '重新加载', function () { window.location.reload(); });
       toast(errorMessage(error), 'error');
     });
+  }
+
+  function registerAntiCheat() {
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) reportCheatEvent('blur', '已记录切屏行为');
+    });
+    window.addEventListener('blur', function () { reportCheatEvent('blur', '已记录切屏行为'); });
+    [
+      { type: 'copy', message: '已记录复制行为' },
+      { type: 'paste', message: '已记录粘贴行为' },
+      { type: 'cut', message: '已记录剪切行为' },
+      { type: 'contextmenu', message: '已记录右键菜单行为' }
+    ].forEach(function (item) {
+      document.addEventListener(item.type, function () { reportCheatEvent(item.type, item.message); });
+    });
+  }
+
+  function reportCheatEvent(type, message) {
+    if (!isExamSession() || !state.sessionToken || state.submitting || state.examExpired) return;
+    state.cheatCount += 1;
+    updateCheatCount();
+    toast(message, 'warning');
+    api('/api/s/sessions/' + encodeURIComponent(state.sessionToken) + '/events', {
+      method: 'POST',
+      body: { type: type }
+    }).then(function (data) {
+      if (data && typeof data.count === 'number') {
+        state.cheatCount = data.count;
+        updateCheatCount();
+      }
+    }).catch(function () { /* 上报失败时静默 */ });
+  }
+
+  function updateCheatCount() {
+    if (state.cheatNode) state.cheatNode.textContent = String(state.cheatCount);
+  }
+
+  function isExamSession() {
+    return !!(state.exam && typeof state.exam === 'object');
+  }
+
+  function parseTime(value) {
+    var text = toText(value);
+    if (!text) return 0;
+    var time = new Date(text).getTime();
+    if (isFinite(time)) return time;
+    time = new Date(text.replace(/-/g, '/').replace('T', ' ')).getTime();
+    return isFinite(time) ? time : 0;
+  }
+
+  function formatExamTime(value) {
+    var time = parseTime(value);
+    if (!time) return toText(value) || '—';
+    return new Date(time).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  }
+
+  function formatClock(milliseconds) {
+    var total = Math.max(0, Math.floor(milliseconds / 1000));
+    var hours = Math.floor(total / 3600);
+    var minutes = Math.floor((total % 3600) / 60);
+    var seconds = total % 60;
+    function pad(value) { return value < 10 ? '0' + value : String(value); }
+    return pad(hours) + ':' + pad(minutes) + ':' + pad(seconds);
   }
 
   function loadLink() {
@@ -615,6 +687,9 @@
     state.hasVisibilityMap = false;
     return api('/api/s/sessions/' + encodeURIComponent(token) + '/questions').then(function (data) {
       var payload = data || {};
+      state.exam = payload.exam && typeof payload.exam === 'object' ? payload.exam : null;
+      state.examExpired = false;
+      state.cheatCount = isExamSession() ? number(state.exam.cheat_count, 0) : 0;
       state.questions = Array.isArray(payload.groups) ? payload.groups.map(normalizeGroup) : [];
       state.settings = payload.settings && typeof payload.settings === 'object' ? payload.settings : (state.settings || {});
       state.questionMap = {};
@@ -687,6 +762,7 @@
     clear(app);
     var shell = el('div', { class: 'survey-shell' });
     shell.appendChild(renderHeader());
+    if (isExamSession()) shell.appendChild(renderExamBar());
 
     if (state.settings.show_progress !== false) {
       state.progressFill = el('div', { class: 'progress-fill' });
@@ -711,16 +787,85 @@
     });
 
     state.saveStatus = el('div', { class: 'save-status', text: '' });
-    state.submitButton = el('button', { class: 'submit-button', type: 'button', text: '提交答卷' });
-    state.submitButton.addEventListener('click', submit);
+    state.submitLabel = isExamSession() ? '交卷' : '提交答卷';
+    state.submitButton = el('button', { class: 'submit-button', type: 'button', text: state.submitLabel });
+    state.submitButton.addEventListener('click', function () {
+      if (isExamSession()) confirmExamSubmit();
+      else submit();
+    });
     shell.appendChild(el('div', { class: 'submit-bar' },
       state.saveStatus,
       state.submitButton,
-      el('div', { class: 'submit-note', text: '提交前请确保必答题已填写' })
+      el('div', { class: 'submit-note', text: isExamSession() ? '交卷前请确认答案已填写完整' : '提交前请确保必答题已填写' })
     ));
     app.appendChild(shell);
     applyAnswersToDom();
     updateProgress();
+    startExamTimer();
+  }
+
+  function renderExamBar() {
+    var exam = state.exam || {};
+    clearExamTimer();
+    state.examDeadline = parseTime(exam.deadline_at);
+    var countdown = el('strong', {
+      class: 'exam-countdown',
+      text: state.examDeadline ? formatClock(state.examDeadline - Date.now()) : '不限时'
+    });
+    state.countdownNode = countdown;
+    var cheatNode = el('strong', { text: String(state.cheatCount) });
+    state.cheatNode = cheatNode;
+    var attemptText = exam.attempt_no === undefined || exam.attempt_no === null ? '—' : String(exam.attempt_no);
+    var passText = exam.pass_score === undefined || exam.pass_score === null ? '—' : String(exam.pass_score);
+    return el('div', { class: 'exam-bar' },
+      el('div', { class: 'exam-bar-item' }, el('span', { text: '剩余时间' }), countdown),
+      el('span', { class: 'exam-badge', text: '第 ' + attemptText + ' 次作答' }),
+      el('span', { class: 'exam-badge' }, el('span', { text: '切屏 ' }), cheatNode, el('span', { text: ' 次' })),
+      el('span', { class: 'exam-badge', text: '及格分 ' + passText })
+    );
+  }
+
+  function startExamTimer() {
+    clearExamTimer();
+    if (!isExamSession() || !state.examDeadline || state.examExpired) return;
+    state.examTimer = window.setInterval(tickExamTime, 1000);
+    if (state.examDeadline - Date.now() <= 0) window.setTimeout(tickExamTime, 0);
+  }
+
+  function tickExamTime() {
+    var remaining = state.examDeadline - Date.now();
+    if (state.countdownNode) state.countdownNode.textContent = formatClock(remaining);
+    if (remaining > 0) return;
+    clearExamTimer();
+    if (state.examExpired) return;
+    state.examExpired = true;
+    if (state.countdownNode) state.countdownNode.textContent = '00:00:00';
+    toast('考试时间已结束，正在自动交卷', 'warning');
+    submit(true);
+  }
+
+  function clearExamTimer() {
+    if (!state.examTimer) return;
+    window.clearInterval(state.examTimer);
+    state.examTimer = null;
+  }
+
+  function confirmExamSubmit() {
+    var questions = visibleQuestions();
+    var unanswered = questions.filter(function (question) { return !hasAnswer(question.code); }).length;
+    var remaining = state.examDeadline ? formatClock(state.examDeadline - Date.now()) : '不限时';
+    openModal({
+      title: '确认交卷',
+      body: el('div', { class: 'exam-confirm' },
+        el('p', { text: '交卷后将无法继续修改答案，确定现在交卷吗？' }),
+        el('p', { text: '未答题数：' + unanswered + ' / ' + questions.length }),
+        el('p', { text: '剩余时间：' + remaining })
+      ),
+      actions: [
+        { label: '继续答题', onClick: function (close) { close(); } },
+        { label: '确认交卷', primary: true, onClick: function (close) { close(); submit(); } }
+      ]
+    });
   }
 
   function renderHeader() {
@@ -1138,6 +1283,22 @@
       return;
     }
 
+    if (type === 'essay' || type === 'blank_fill') {
+      var essay = el('textarea', {
+        class: 'textarea exam-textarea',
+        rows: type === 'essay' ? '6' : '2',
+        placeholder: type === 'essay' ? '请输入作答内容' : '请输入填空答案'
+      });
+      var examSaved = state.answers[code] || {};
+      var examJson = examSaved.answer_json && typeof examSaved.answer_json === 'object' ? examSaved.answer_json : {};
+      essay.value = toText(examJson.text || examJson.html || '');
+      var essayMax = ruleValue(question, 'max_length');
+      if (essayMax !== null) essay.setAttribute('maxlength', String(number(essayMax, 1000)));
+      essay.addEventListener('input', function () { handleChange(question, essay.value, essay.value); });
+      host.appendChild(essay);
+      return;
+    }
+
     if (type === 'rich_text') {
       var savedAnswer = state.answers[code] || {};
       var savedJson = savedAnswer.answer_json && typeof savedAnswer.answer_json === 'object' ? savedAnswer.answer_json : {};
@@ -1277,6 +1438,10 @@
     } else if (type === 'time') {
       json.time = toText(rawValue);
       answerText = json.time;
+    } else if (type === 'essay' || type === 'blank_fill') {
+      json.text = toText(rawValue);
+      json.html = json.text;
+      answerText = plainRichText(json.html) || json.text;
     } else {
       json.text = toText(rawValue);
       answerText = json.text;
@@ -1537,22 +1702,24 @@
     }
   }
 
-  function submit() {
+  function submit(force) {
     if (state.submitting || !state.sessionToken) return;
     clearAllErrors();
-    var missing = visibleQuestions().filter(function (question) {
-      return question.required && !hasAnswer(question.code);
-    });
-    if (missing.length) {
-      markQuestionError(missing[0].code, requiredMessage(missing[0]));
-      scrollToQuestion(missing[0].code);
-      toast('还有 ' + missing.length + ' 道必答题未完成', 'warning');
-      return;
+    if (!force) {
+      var missing = visibleQuestions().filter(function (question) {
+        return question.required && !hasAnswer(question.code);
+      });
+      if (missing.length) {
+        markQuestionError(missing[0].code, requiredMessage(missing[0]));
+        scrollToQuestion(missing[0].code);
+        toast('还有 ' + missing.length + ' 道必答题未完成', 'warning');
+        return;
+      }
     }
 
     state.submitting = true;
-    state.submitButton.disabled = true;
-    state.submitButton.textContent = '提交中…';
+    if (state.submitButton) state.submitButton.disabled = true;
+    if (state.submitButton) state.submitButton.textContent = isExamSession() ? '正在交卷…' : '提交中…';
     var answers = answerArray();
     window.clearTimeout(state.saveTimer);
     if (state.saveStatus) state.saveStatus.textContent = '正在保存答案…';
@@ -1582,21 +1749,29 @@
       state.submitting = false;
       if (state.submitButton) {
         state.submitButton.disabled = false;
-        state.submitButton.textContent = '重新提交';
+        state.submitButton.textContent = isExamSession() ? '重新交卷' : '重新提交';
       }
     });
   }
 
   function showSuccess(result) {
-    if (result.score === undefined || result.score === null) {
+    var exam = result.exam && typeof result.exam === 'object' ? result.exam : null;
+    var hasScore = result.score !== undefined && result.score !== null;
+    if (!hasScore || exam) {
       return api('/api/s/sessions/' + encodeURIComponent(state.sessionToken) + '/result')
-        .then(function (fullResult) { renderSuccess(fullResult || {}); })
+        .then(function (fullResult) { renderSuccess(fullResult || result); })
         .catch(function () { renderSuccess(result); });
     }
     renderSuccess(result);
   }
 
   function renderSuccess(result) {
+    clearExamTimer();
+    var exam = result.exam && typeof result.exam === 'object' ? result.exam : null;
+    if (exam) {
+      renderExamSuccess(result, exam);
+      return;
+    }
     var children = [
       el('div', { class: 'success-icon', text: '✓' }),
       el('h1', { text: '提交成功' }),
@@ -1615,6 +1790,119 @@
     children.push(el('div', { class: 'success-actions' }, home));
     clear(app);
     app.appendChild(el('div', { class: 'success-card' }, children));
+  }
+
+  function renderExamSuccess(result, exam) {
+    var status = toText(exam.release_status);
+    if (status !== 'released' && status !== 'pending_review' && status !== 'scheduled') {
+      status = exam.score !== undefined && exam.score !== null ? 'released' : 'pending_review';
+    }
+    var children = [
+      el('div', { class: 'success-icon', text: '✓' }),
+      el('h1', { text: '交卷成功' }),
+      el('p', { text: '您的答卷已提交，感谢您的参与。' })
+    ];
+    if (result.submitted_at) children.push(el('p', { class: 'exam-meta', text: '提交时间：' + formatExamTime(result.submitted_at) }));
+
+    if (status === 'released') {
+      var score = exam.score !== undefined && exam.score !== null ? exam.score : result.score;
+      var passScore = exam.pass_score;
+      var totalScore = exam.total_score;
+      var passed;
+      if (exam.passed !== undefined && exam.passed !== null) {
+        passed = exam.passed === true || exam.passed === 1 || exam.passed === 'true';
+      } else if (score !== undefined && score !== null && passScore !== undefined && passScore !== null) {
+        passed = number(score, 0) >= number(passScore, 0);
+      } else {
+        passed = true;
+      }
+      children.push(el('div', { class: 'score-box exam-score-box' },
+        el('strong', { text: score === undefined || score === null ? '—' : String(score) }),
+        el('span', { text: '本次得分' + (totalScore !== undefined && totalScore !== null ? ' / 满分 ' + totalScore : '') }),
+        el('b', { class: passed ? 'exam-passed' : 'exam-failed', text: passed ? '及格' : '不及格' })
+      ));
+      if (passScore !== undefined && passScore !== null) {
+        children.push(el('p', { class: 'exam-meta', text: '及格分：' + String(passScore) }));
+      }
+
+      var accuracy = Array.isArray(exam.knowledge_accuracy) ? exam.knowledge_accuracy : [];
+      if (accuracy.length) {
+        var knowledgeSection = el('div', { class: 'exam-section' }, el('h2', { text: '知识点正确率' }));
+        accuracy.forEach(function (row) {
+          var item = row && typeof row === 'object' ? row : {};
+          var rateText = toText(item.rate);
+          var rawRate = rateText.indexOf('%') !== -1
+            ? number(rateText.replace('%', ''), 0)
+            : number(item.rate, -1);
+          var percent = rawRate >= 0
+            ? (rawRate <= 1 ? Math.round(rawRate * 100) : Math.round(rawRate))
+            : (number(item.total, 0) ? Math.round(number(item.correct, 0) / number(item.total, 0) * 100) : 0);
+          var fill = el('span', { class: 'knowledge-fill' });
+          fill.style.width = Math.max(0, Math.min(100, percent)) + '%';
+          knowledgeSection.appendChild(el('div', { class: 'knowledge-row' },
+            el('span', { class: 'knowledge-name', text: toText(item.point) || '知识点' }),
+            el('span', { class: 'knowledge-track' }, fill),
+            el('span', { class: 'knowledge-value', text: number(item.correct, 0) + '/' + number(item.total, 0) + ' · ' + percent + '%' })
+          ));
+        });
+        children.push(knowledgeSection);
+      }
+
+      var details = Array.isArray(exam.details) ? exam.details : [];
+      if (details.length) {
+        var detailSection = el('div', { class: 'exam-section' }, el('h2', { text: '逐题明细' }));
+        details.forEach(function (row) { detailSection.appendChild(renderExamDetail(row)); });
+        children.push(detailSection);
+      }
+
+      var attempts = Array.isArray(exam.attempts) ? exam.attempts : [];
+      if (attempts.length) {
+        var attemptSection = el('div', { class: 'exam-section' }, el('h2', { text: '补考记录' }));
+        attempts.forEach(function (row) {
+          var item = row && typeof row === 'object' ? row : {};
+          var attemptScore = item.score === undefined || item.score === null ? '—' : String(item.score);
+          attemptSection.appendChild(el('div', { class: 'attempt-row' },
+            el('span', { text: '第 ' + (item.attempt_no === undefined || item.attempt_no === null ? '—' : String(item.attempt_no)) + ' 次' }),
+            el('span', { text: '得分 ' + attemptScore }),
+            el('span', { class: 'muted', text: formatExamTime(item.submitted_at || item.released_at) })
+          ));
+        });
+        children.push(attemptSection);
+      }
+    } else if (status === 'pending_review') {
+      children.push(el('div', { class: 'exam-result-notice' },
+        el('strong', { text: '待人工阅卷，结果尚未释放' }),
+        el('span', { text: '阅卷完成后成绩将自动更新，请稍后查看。' })
+      ));
+    } else {
+      children.push(el('div', { class: 'exam-result-notice' },
+        el('strong', { text: '结果将在指定时间释放' }),
+        el('span', { text: exam.released_at ? ('释放时间：' + formatExamTime(exam.released_at)) : '请按约定时间查看成绩。' })
+      ));
+    }
+
+    var settings = state.settings || {};
+    if (settings.success_text) children.push(renderSafeRich(el('div', { class: 'success-rich' }), settings.success_text));
+    children.push(el('div', { class: 'success-actions' }, el('a', { class: 'button button--primary', href: '/', text: '返回首页' })));
+    clear(app);
+    app.appendChild(el('div', { class: 'success-card exam-success-card' }, children));
+  }
+
+  function renderExamDetail(row) {
+    var item = row && typeof row === 'object' ? row : {};
+    var score = item.score !== undefined && item.score !== null
+      ? item.score
+      : (item.review_score !== undefined && item.review_score !== null ? item.review_score : '—');
+    var notes = [];
+    if (item.correct === true) notes.push('正确');
+    else if (item.correct === false) notes.push('错误');
+    if (item.comment) notes.push(toText(item.comment));
+    return el('div', { class: 'detail-row' },
+      el('span', { class: 'detail-code', text: toText(item.question_code || item.code) || '题目' }),
+      el('span', { class: 'detail-title', text: toText(item.title || item.question) || '—' }),
+      el('span', { class: 'detail-score', text: '得分 ' + String(score) }),
+      notes.length ? el('span', { class: 'detail-comment', text: notes.join(' · ') }) : null
+    );
   }
 
   init();

@@ -50,8 +50,7 @@ final class AnswerService
 
         $channelId = self::resolveChannelId($surveyId, $payload['ch'] ?? null);
         $invitationId = self::resolveInvitationId($surveyId, $payload['invitation_token'] ?? null);
-
-        Db::table('answer_sessions')->insert([
+        $sessionData = [
             'survey_id' => $surveyId,
             'version_id' => (int) $link['version_id'],
             'channel_id' => $channelId,
@@ -65,13 +64,37 @@ final class AnswerService
             'started_at' => $now,
             'updated_at' => $now,
             'expires_at' => $expiresAt,
-        ]);
+        ];
+
+        $exam = null;
+        Db::startTrans();
+        try {
+            $sessionId = (int) Db::table('answer_sessions')->insertGetId($sessionData);
+            if ((string) ($survey['type'] ?? '') === 'exam') {
+                $exam = ExamService::startAttempt($survey, $link, array_merge($context, [
+                    'session_id' => $sessionId,
+                    'user_id' => (int) ($sessionData['respondent_id'] ?? 0),
+                    'device_fingerprint' => $sessionData['device_fingerprint'] ?? null,
+                ]));
+                if (!empty($exam['deadline_at'])) {
+                    $expiresAt = (string) $exam['deadline_at'];
+                    Db::table('answer_sessions')->where('id', $sessionId)->update([
+                        'expires_at' => $expiresAt,
+                    ]);
+                }
+            }
+            Db::commit();
+        } catch (Throwable $exception) {
+            Db::rollback();
+            throw $exception;
+        }
 
         return [
             'session_token' => $token,
             'survey_id' => $surveyId,
             'version_id' => (int) $link['version_id'],
             'expires_at' => $expiresAt,
+            'exam' => $exam,
         ];
     }
 
@@ -81,18 +104,29 @@ final class AnswerService
         $surveyId = (int) $session['survey_id'];
         $snapshot = self::snapshot($surveyId, (int) $session['version_id']);
         $logic = LogicEvaluator::evaluate($snapshot, self::rawDraftAnswers((int) $session['id']));
+        $examApplied = ExamService::applyQuestions($token, $session, $snapshot);
 
-        return [
+        $settings = self::sanitizeSettings($snapshot['settings'] ?? [], $surveyId);
+        if (isset($examApplied['settings']) && is_array($examApplied['settings'])) {
+            $settings = array_replace_recursive($settings, $examApplied['settings']);
+        }
+
+        $response = [
             'survey_id' => $surveyId,
             'version_id' => (int) $session['version_id'],
             'version_no' => $snapshot['version_no'] ?? null,
-            'groups' => $snapshot['groups'] ?? [],
+            'groups' => $examApplied['groups'] ?? ($snapshot['groups'] ?? []),
             'logic' => $snapshot['logic'] ?? [],
-            'settings' => self::sanitizeSettings($snapshot['settings'] ?? [], $surveyId),
+            'settings' => $settings,
             'visible_question_codes' => $logic['visible_question_codes'],
             'hidden_question_codes' => $logic['hidden_question_codes'],
             'hidden_option_codes' => $logic['hidden_option_codes'],
         ];
+        if (isset($examApplied['exam'])) {
+            $response['exam'] = $examApplied['exam'];
+        }
+
+        return $response;
     }
 
     public static function attachmentSignedUrl(string $token, int $attachmentId): array
@@ -238,12 +272,19 @@ final class AnswerService
 
         $surveyId = (int) $session['survey_id'];
         $snapshot = self::snapshot($surveyId, (int) $session['version_id']);
-        [$answers, $hiddenCodes] = self::applyLogic($session, $snapshot, $answers);
+        $validationSnapshot = $snapshot;
+        if ((string) ($session['survey_type'] ?? '') === 'exam') {
+            $examApplied = ExamService::applyQuestions($token, $session, $snapshot);
+            if (isset($examApplied['groups']) && is_array($examApplied['groups'])) {
+                $validationSnapshot['groups'] = $examApplied['groups'];
+            }
+        }
+        [$answers, $hiddenCodes] = self::applyLogic($session, $validationSnapshot, $answers);
         $context = [
             'team_id' => (int) ($session['team_id'] ?? 0),
             'session_id' => (int) $session['id'],
         ];
-        $validated = AnswerValidator::validate($snapshot, $answers, false, $hiddenCodes, $context);
+        $validated = AnswerValidator::validate($validationSnapshot, $answers, false, $hiddenCodes, $context);
         $now = date('Y-m-d H:i:s');
 
         Db::startTrans();
@@ -263,16 +304,34 @@ final class AnswerService
                 'submitted_at' => $now,
             ]);
 
-            Db::table('answers')
-                ->where('session_id', (int) $session['id'])
-                ->where('record_id', 0)
-                ->update(['record_id' => $recordId]);
+            foreach ($validated as $answer) {
+                $questionId = (int) ($answer['question_id'] ?? 0);
+                if ($questionId <= 0) {
+                    throw ApiException::validation('题目缺少数据库 ID，请重新发布问卷');
+                }
+
+                $stored = self::prepareAnswer($answer, $surveyId, (int) $session['id']);
+                $stored['record_id'] = $recordId;
+                $existing = Db::table('answers')
+                    ->where('session_id', (int) $session['id'])
+                    ->where('question_id', $questionId)
+                    ->where('record_id', 0)
+                    ->find();
+                if ($existing === null) {
+                    Db::table('answers')->insert($stored);
+                } else {
+                    Db::table('answers')->where('id', (int) $existing['id'])->update($stored);
+                }
+            }
 
             AttachmentService::syncAnswerLinks(
                 (int) $session['id'],
                 $context['team_id'],
                 self::richAttachmentMap($validated)
             );
+            if ((string) ($session['survey_type'] ?? '') === 'exam') {
+                ExamService::grade($token, $session, $validationSnapshot, $validated, (int) $recordId);
+            }
             Db::table('answer_sessions')->where('id', (int) $session['id'])->update([
                 'status' => 'submitted',
                 'updated_at' => $now,
@@ -318,13 +377,23 @@ final class AnswerService
             ? (float) $scoreRow['total']
             : null;
 
-        return [
+        $base = [
             'record_id' => (int) $record['id'],
             'survey_id' => (int) $record['survey_id'],
             'status' => (string) $record['status'],
             'submitted_at' => $record['submitted_at'],
             'score' => $score,
         ];
+        if ((string) ($session['survey_type'] ?? '') === 'exam') {
+            return ExamService::result(
+                $token,
+                $session,
+                is_array($record) ? $record : $record->toArray(),
+                $base
+            );
+        }
+
+        return $base;
     }
 
     private static function requireSession(
@@ -334,7 +403,7 @@ final class AnswerService
     ): array {
         $row = Db::table('answer_sessions')
             ->join('surveys', 'surveys.id=answer_sessions.survey_id')
-            ->field('answer_sessions.*, surveys.team_id AS team_id')
+            ->field('answer_sessions.*, surveys.team_id AS team_id, surveys.type AS survey_type')
             ->where('answer_sessions.token', $token)
             ->whereNull('surveys.deleted_at')
             ->find();
@@ -343,11 +412,12 @@ final class AnswerService
         }
 
         $session = is_array($row) ? $row : $row->toArray();
-        if (!empty($session['expires_at']) && strtotime((string) $session['expires_at']) <= time()) {
+        $submitted = (string) ($session['status'] ?? '') === 'submitted';
+        if (!$submitted && !empty($session['expires_at'])
+            && strtotime((string) $session['expires_at']) <= time()) {
             throw ApiException::of('SESSION_EXPIRED', '答题会话已过期，请重新开始', 410);
         }
 
-        $submitted = (string) ($session['status'] ?? '') === 'submitted';
         if ($submitted && !$allowSubmitted && !$requireSubmitted) {
             throw ApiException::surveyStateConflict('答卷已提交');
         }
