@@ -6,6 +6,7 @@ namespace app\controller\api\v1;
 
 use app\controller\ApiController;
 use app\service\SurveyService;
+use app\service\SurveyStatsService;
 use think\Response;
 
 class Survey extends ApiController
@@ -25,6 +26,33 @@ class Survey extends ApiController
     public function read(int $id): Response
     {
         return $this->success(SurveyService::detail($id, $this->userId(), $this->teamId()));
+    }
+
+    public function delete(int $id): Response
+    {
+        return $this->success(SurveyService::softDelete($id, $this->userId(), $this->teamId()));
+    }
+
+    public function stats(int $id): Response
+    {
+        return $this->success(SurveyStatsService::stats($id, $this->userId(), $this->teamId()));
+    }
+
+    public function responses(int $id): Response
+    {
+        return $this->success(SurveyStatsService::responses(
+            $id,
+            $this->userId(),
+            $this->teamId(),
+            $this->request->param()
+        ));
+    }
+
+    public function withdrawApproval(int $id): Response
+    {
+        return $this->success([
+            'survey' => SurveyService::withdrawApproval($id, $this->userId(), $this->teamId()),
+        ]);
     }
 
     public function saveDraft(int $id): Response

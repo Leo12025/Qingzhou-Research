@@ -9,6 +9,30 @@
 // | Author: liu21st <liu21st@gmail.com>
 // +----------------------------------------------------------------------
 use think\facade\Route;
+use think\Response;
+
+$renderStaticPage = static function (string $relativePath): Response {
+    $file = public_path() . 'static' . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relativePath);
+    $html = is_file($file) ? file_get_contents($file) : '';
+
+    if ($html === false || $html === '') {
+        return Response::create('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>页面未就绪</title></head><body><p>页面资源尚未就绪，请稍后重试。</p></body></html>', 'html', 200);
+    }
+
+    return Response::create($html, 'html', 200);
+};
+
+Route::get('admin', static function () use ($renderStaticPage) {
+    return $renderStaticPage('admin/index.html');
+});
+
+Route::get('s/:hash', static function (string $hash) use ($renderStaticPage) {
+    if (!preg_match('/^[A-Za-z0-9_-]{6,64}$/', $hash)) {
+        return Response::create('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>无效短链</title></head><body><p>短链格式不正确。</p></body></html>', 'html', 404);
+    }
+
+    return $renderStaticPage('answer/index.html');
+});
 
 Route::get('think', function () {
     return 'hello,ThinkPHP8!';
@@ -17,12 +41,20 @@ Route::get('think', function () {
 Route::get('hello/:name', 'index/hello');
 
 Route::get('api/v1/ping', 'api.v1.Ping/index');
+Route::post('api/v1/auth/register', 'api.v1.Auth/register');
+Route::post('api/v1/auth/login', 'api.v1.Auth/login');
 
 Route::group('api/v1', function () {
     Route::get('auth/me', 'api.v1.Auth/me');
+    Route::get('dashboard/overview', 'api.v1.Dashboard/overview');
+    Route::get('question-types', 'api.v1.QuestionType/index');
 
-    Route::get('surveys', 'api.v1.Survey/index');
-    Route::post('surveys', 'api.v1.Survey/create');
+    Route::get('approvals', 'api.v1.Approval/index');
+    Route::post('approvals/:id/approve', 'api.v1.Approval/approve');
+    Route::post('approvals/:id/reject', 'api.v1.Approval/reject');
+
+    Route::get('surveys/:id/stats', 'api.v1.Survey/stats');
+    Route::get('surveys/:id/responses', 'api.v1.Survey/responses');
     Route::get('surveys/:id/versions', 'api.v1.Survey/versions');
     Route::get('surveys/:id/channels', 'api.v1.Survey/channels');
     Route::post('surveys/:id/channels', 'api.v1.Survey/createChannel');
@@ -33,7 +65,11 @@ Route::group('api/v1', function () {
     Route::post('surveys/:id/resume', 'api.v1.Survey/resume');
     Route::post('surveys/:id/close', 'api.v1.Survey/close');
     Route::post('surveys/:id/duplicate', 'api.v1.Survey/duplicate');
+    Route::post('surveys/:id/withdraw-approval', 'api.v1.Survey/withdrawApproval');
+    Route::delete('surveys/:id', 'api.v1.Survey/delete');
     Route::get('surveys/:id', 'api.v1.Survey/read');
+    Route::get('surveys', 'api.v1.Survey/index');
+    Route::post('surveys', 'api.v1.Survey/create');
 })->middleware([
     \app\middleware\Authenticate::class,
     \app\middleware\Idempotency::class,
@@ -43,6 +79,7 @@ Route::group('api/s', function () {
     Route::get('links/:hash', 'api.s.Link/show');
     Route::post('links/:hash/sessions', 'api.s.Link/createSession');
     Route::get('sessions/:token/questions', 'api.s.Session/questions');
+    Route::get('sessions/:token/answers', 'api.s.Session/answers');
     Route::put('sessions/:token/answers', 'api.s.Session/saveAnswers');
     Route::post('sessions/:token/submit', 'api.s.Session/submit');
     Route::get('sessions/:token/result', 'api.s.Session/result');

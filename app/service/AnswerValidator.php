@@ -8,9 +8,17 @@ use app\exception\ApiException;
 
 final class AnswerValidator
 {
-    public static function validate(array $snapshot, array $answers, bool $partial = false): array
-    {
+    public static function validate(
+        array $snapshot,
+        array $answers,
+        bool $partial = false,
+        array $hiddenCodes = []
+    ): array {
         $questions = self::questionMap($snapshot);
+        $hidden = [];
+        foreach ($hiddenCodes as $code) {
+            $hidden[strtoupper(trim((string) $code))] = true;
+        }
         $seen = [];
         $errors = [];
         $validated = [];
@@ -24,6 +32,9 @@ final class AnswerValidator
             $code = strtoupper(trim((string) ($answer['question_code'] ?? '')));
             if ($code === '') {
                 $errors['answers'][] = '第 ' . ($index + 1) . ' 项缺少 question_code';
+                continue;
+            }
+            if (isset($hidden[$code])) {
                 continue;
             }
             if (isset($seen[$code])) {
@@ -72,7 +83,8 @@ final class AnswerValidator
 
         if (!$partial) {
             foreach ($questions as $code => $question) {
-                if (empty($question['required']) || !QuestionTypeRegistry::producesAnswer($question['type'])) {
+                if (isset($hidden[$code]) || empty($question['required'])
+                    || !QuestionTypeRegistry::producesAnswer($question['type'])) {
                     continue;
                 }
                 if (!isset($seen[$code])) {

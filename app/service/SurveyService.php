@@ -153,36 +153,59 @@ final class SurveyService
             throw ApiException::surveyStateConflict();
         }
 
-        $draft = self::decode($survey['draft_json'] ?? null);
-        if ($draft === []) {
-            throw ApiException::validation('问卷草稿为空，不能发布');
+        return self::publishSnapshot($survey, $userId);
+    }
+
+    public static function softDelete(int $surveyId, int $userId, int $teamId): array
+    {
+        $survey = self::findSurvey($surveyId, $userId, $teamId);
+        if (!AccessService::canEditSurvey($userId, $surveyId)) {
+            throw ApiException::authForbidden();
         }
 
-        $nextVersion = (int) Db::table('survey_versions')
-            ->where('survey_id', $surveyId)
-            ->max('version_no') + 1;
-        $snapshot = $draft;
-        $snapshot['version_no'] = $nextVersion;
-        $snapshot['survey_id'] = $surveyId;
-        $snapshot['published_at'] = self::now();
+        $deletedAt = self::now();
+        Db::table('surveys')->where('id', $surveyId)->update([
+            'deleted_at' => $deletedAt,
+            'updated_at' => $deletedAt,
+        ]);
 
+        return [
+            'id' => $surveyId,
+            'deleted' => true,
+            'deleted_at' => $deletedAt,
+        ];
+    }
+
+    public static function withdrawApproval(int $surveyId, int $userId, int $teamId): array
+    {
+        $survey = self::findSurvey($surveyId, $userId, $teamId);
+        if (!AccessService::canEditSurvey($userId, $surveyId)) {
+            throw ApiException::authForbidden();
+        }
+        if ((string) $survey['status'] !== 'pending') {
+            throw ApiException::surveyStateConflict('问卷当前没有待审批申请');
+        }
+
+        $approval = Db::table('approval_records')
+            ->where('team_id', $teamId)
+            ->where('survey_id', $surveyId)
+            ->where('status', 'pending')
+            ->order('id', 'desc')
+            ->find();
+        if ($approval === null) {
+            throw ApiException::surveyStateConflict('问卷当前没有待审批申请');
+        }
+
+        $now = self::now();
         Db::startTrans();
         try {
-            $versionId = Db::table('survey_versions')->insertGetId([
-                'survey_id' => $surveyId,
-                'version_no' => $nextVersion,
-                'snapshot_json' => self::encode($snapshot),
-                'change_log' => '发布版本 ' . $nextVersion,
-                'is_published' => 1,
-                'created_by' => $userId,
-                'created_at' => self::now(),
+            Db::table('approval_records')->where('id', (int) $approval['id'])->update([
+                'status' => 'withdrawn',
+                'decided_at' => $now,
             ]);
-
             Db::table('surveys')->where('id', $surveyId)->update([
-                'status' => 'collecting',
-                'current_version_id' => $versionId,
-                'published_at' => self::now(),
-                'updated_at' => self::now(),
+                'status' => 'draft',
+                'updated_at' => $now,
             ]);
             Db::commit();
         } catch (Throwable $exception) {
@@ -191,6 +214,90 @@ final class SurveyService
         }
 
         return self::detail($surveyId, $userId, $teamId);
+    }
+
+    public static function publishSnapshot(
+        array $survey,
+        int $userId,
+        ?int $versionNo = null,
+        ?string $changeLog = null
+    ): array {
+        Db::startTrans();
+        try {
+            self::applyPublication($survey, $userId, $versionNo, $changeLog);
+            Db::commit();
+        } catch (Throwable $exception) {
+            Db::rollback();
+            throw $exception;
+        }
+
+        return self::detail((int) $survey['id'], $userId, (int) $survey['team_id']);
+    }
+
+    /**
+     * 生成版本快照并切换问卷为收集中，调用方负责事务。
+     */
+    public static function applyPublication(
+        array $survey,
+        int $userId,
+        ?int $versionNo = null,
+        ?string $changeLog = null
+    ): void {
+        $surveyId = (int) $survey['id'];
+        $draft = self::decode($survey['draft_json'] ?? null);
+        if ($draft === []) {
+            throw ApiException::validation('问卷草稿为空，不能发布');
+        }
+
+        $nextVersion = $versionNo ?? ((int) Db::table('survey_versions')
+            ->where('survey_id', $surveyId)
+            ->max('version_no') + 1);
+        $snapshot = $draft;
+        $snapshot['version_no'] = $nextVersion;
+        $snapshot['survey_id'] = $surveyId;
+        $snapshot['published_at'] = self::now();
+
+        $now = self::now();
+        $versionId = Db::table('survey_versions')->insertGetId([
+            'survey_id' => $surveyId,
+            'version_no' => $nextVersion,
+            'snapshot_json' => self::encode($snapshot),
+            'change_log' => $changeLog ?? ('发布版本 ' . $nextVersion),
+            'is_published' => 1,
+            'created_by' => $userId,
+            'created_at' => $now,
+        ]);
+
+        Db::table('surveys')->where('id', $surveyId)->update([
+            'status' => 'collecting',
+            'current_version_id' => $versionId,
+            'published_at' => $now,
+            'closed_at' => null,
+            'updated_at' => $now,
+        ]);
+    }
+
+    public static function snapshotForSurvey(int $surveyId, ?int $versionId = null): array
+    {
+        $row = null;
+        if ($versionId !== null && $versionId > 0) {
+            $row = Db::table('survey_versions')
+                ->where('id', $versionId)
+                ->where('survey_id', $surveyId)
+                ->find();
+        }
+        if ($row === null) {
+            $row = Db::table('surveys')->where('id', $surveyId)->find();
+            if ($row === null) {
+                return [];
+            }
+            $json = $row['draft_json'] ?? null;
+        } else {
+            $json = $row['snapshot_json'] ?? null;
+        }
+
+        $decoded = is_string($json) ? json_decode($json, true) : null;
+        return is_array($decoded) ? $decoded : [];
     }
 
     public static function requestApproval(int $surveyId, int $userId, int $teamId): array

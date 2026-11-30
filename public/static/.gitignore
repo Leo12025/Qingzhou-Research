@@ -1,2 +1,8 @@
 *
 !.gitignore
+!/home/
+!/admin/
+!/answer/
+!/home/**
+!/admin/**
+!/answer/**

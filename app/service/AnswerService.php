@@ -17,16 +17,18 @@ final class AnswerService
             throw ApiException::shareHashNotFound();
         }
 
-        $snapshot = self::snapshot((int) $survey['id'], (int) ($survey['current_version_id'] ?? 0));
+        $surveyId = (int) $survey['id'];
+        $snapshot = self::snapshot($surveyId, (int) ($survey['current_version_id'] ?? 0));
 
         return [
-            'survey_id' => (int) $survey['id'],
+            'survey_id' => $surveyId,
             'title' => (string) $survey['title'],
             'description' => $survey['description'],
             'type' => (string) $survey['type'],
             'version_id' => (int) ($survey['current_version_id'] ?? 0),
             'version_no' => $snapshot['version_no'] ?? null,
-            'settings' => $snapshot['settings'] ?? [],
+            'settings' => self::sanitizeSettings($snapshot['settings'] ?? [], $surveyId),
+            'requires_password' => (string) (self::settings($surveyId)['access_password'] ?? '') !== '',
             'question_count' => count(AnswerValidator::questionMap($snapshot)),
         ];
     }
@@ -34,7 +36,13 @@ final class AnswerService
     public static function createSession(string $hash, array $payload, array $context): array
     {
         $link = self::link($hash);
-        $surveyId = (int) $link['survey_id'];
+        $survey = SurveyService::findByShareHash($hash);
+        if ($survey === null) {
+            throw ApiException::shareHashNotFound();
+        }
+        $surveyId = (int) $survey['id'];
+        self::assertAccessAllowed($survey, self::settings($surveyId), $payload, $context);
+
         $token = bin2hex(random_bytes(24));
         $now = date('Y-m-d H:i:s');
         $expiresAt = date('Y-m-d H:i:s', time() + 7200);
@@ -69,23 +77,36 @@ final class AnswerService
     public static function questions(string $token): array
     {
         $session = self::requireSession($token);
-        $snapshot = self::snapshot((int) $session['survey_id'], (int) $session['version_id']);
+        $surveyId = (int) $session['survey_id'];
+        $snapshot = self::snapshot($surveyId, (int) $session['version_id']);
+        $logic = LogicEvaluator::evaluate($snapshot, self::rawDraftAnswers((int) $session['id']));
 
         return [
-            'survey_id' => (int) $session['survey_id'],
+            'survey_id' => $surveyId,
             'version_id' => (int) $session['version_id'],
             'version_no' => $snapshot['version_no'] ?? null,
             'groups' => $snapshot['groups'] ?? [],
             'logic' => $snapshot['logic'] ?? [],
-            'settings' => $snapshot['settings'] ?? [],
+            'settings' => self::sanitizeSettings($snapshot['settings'] ?? [], $surveyId),
+            'visible_question_codes' => $logic['visible_question_codes'],
+            'hidden_question_codes' => $logic['hidden_question_codes'],
+            'hidden_option_codes' => $logic['hidden_option_codes'],
         ];
+    }
+
+    public static function draftAnswers(string $token): array
+    {
+        $session = self::requireSession($token);
+        return self::formatDraftAnswers(self::rawDraftAnswers((int) $session['id']));
     }
 
     public static function saveAnswers(string $token, array $answers): array
     {
         $session = self::requireSession($token);
-        $snapshot = self::snapshot((int) $session['survey_id'], (int) $session['version_id']);
-        $validated = AnswerValidator::validate($snapshot, $answers, true);
+        $surveyId = (int) $session['survey_id'];
+        $snapshot = self::snapshot($surveyId, (int) $session['version_id']);
+        [$answers, $hiddenCodes] = self::applyLogic($session, $snapshot, $answers);
+        $validated = AnswerValidator::validate($snapshot, $answers, true, $hiddenCodes);
 
         foreach ($validated as $answer) {
             $questionId = (int) $answer['question_id'];
@@ -93,7 +114,7 @@ final class AnswerService
                 throw ApiException::validation('题目缺少数据库 ID，请重新发布问卷');
             }
 
-            $stored = self::prepareAnswer($answer, (int) $session['survey_id'], (int) $session['id']);
+            $stored = self::prepareAnswer($answer, $surveyId, (int) $session['id']);
             $existing = Db::table('answers')
                 ->where('session_id', (int) $session['id'])
                 ->where('question_id', $questionId)
@@ -121,19 +142,21 @@ final class AnswerService
             ]);
         }
 
-        $session = self::requireSession($token);
+        $session = self::requireSession($token, true);
         if ((string) $session['status'] === 'submitted') {
             return self::result($token);
         }
 
-        $snapshot = self::snapshot((int) $session['survey_id'], (int) $session['version_id']);
-        $validated = AnswerValidator::validate($snapshot, $answers);
+        $surveyId = (int) $session['survey_id'];
+        $snapshot = self::snapshot($surveyId, (int) $session['version_id']);
+        [$answers, $hiddenCodes] = self::applyLogic($session, $snapshot, $answers);
+        $validated = AnswerValidator::validate($snapshot, $answers, false, $hiddenCodes);
         $now = date('Y-m-d H:i:s');
 
         Db::startTrans();
         try {
             $recordId = Db::table('answer_records')->insertGetId([
-                'survey_id' => (int) $session['survey_id'],
+                'survey_id' => $surveyId,
                 'version_id' => (int) $session['version_id'],
                 'session_id' => (int) $session['id'],
                 'channel_id' => $session['channel_id'],
@@ -160,8 +183,15 @@ final class AnswerService
             Db::commit();
         } catch (Throwable $exception) {
             Db::rollback();
-            $existing = Db::table('answer_records')->where('idempotency_key', $idempotencyKey)->find();
+            $existing = Db::table('answer_records')
+                ->where('idempotency_key', $idempotencyKey)
+                ->where('session_id', (int) $session['id'])
+                ->find();
             if ($existing === null) {
+                $other = Db::table('answer_records')->where('idempotency_key', $idempotencyKey)->find();
+                if ($other !== null) {
+                    throw ApiException::idempotencyConflict();
+                }
                 throw $exception;
             }
             return self::result($token);
@@ -172,7 +202,7 @@ final class AnswerService
 
     public static function result(string $token): array
     {
-        $session = self::requireSession($token);
+        $session = self::requireSession($token, false, true);
         if ((string) $session['status'] !== 'submitted') {
             throw ApiException::surveyStateConflict('答卷尚未提交');
         }
@@ -199,37 +229,231 @@ final class AnswerService
         ];
     }
 
-    private static function requireSession(string $token): array
-    {
-        $row = Db::table('answer_sessions')->where('token', $token)->find();
+    private static function requireSession(
+        string $token,
+        bool $allowSubmitted = false,
+        bool $requireSubmitted = false
+    ): array {
+        $row = Db::table('answer_sessions')
+            ->join('surveys', 'surveys.id=answer_sessions.survey_id')
+            ->field('answer_sessions.*')
+            ->where('answer_sessions.token', $token)
+            ->whereNull('surveys.deleted_at')
+            ->find();
         if ($row === null) {
             throw ApiException::shareHashNotFound();
         }
 
-        return is_array($row) ? $row : $row->toArray();
+        $session = is_array($row) ? $row : $row->toArray();
+        if (!empty($session['expires_at']) && strtotime((string) $session['expires_at']) <= time()) {
+            throw ApiException::of('SESSION_EXPIRED', '答题会话已过期，请重新开始', 410);
+        }
+
+        $submitted = (string) ($session['status'] ?? '') === 'submitted';
+        if ($submitted && !$allowSubmitted && !$requireSubmitted) {
+            throw ApiException::surveyStateConflict('答卷已提交');
+        }
+        if (!$submitted && $requireSubmitted) {
+            throw ApiException::surveyStateConflict('答卷尚未提交');
+        }
+
+        return $session;
     }
 
     private static function snapshot(int $surveyId, int $versionId): array
     {
-        $row = null;
-        if ($versionId > 0) {
-            $row = Db::table('survey_versions')
-                ->where('id', $versionId)
-                ->where('survey_id', $surveyId)
-                ->find();
+        return SurveyService::snapshotForSurvey($surveyId, $versionId);
+    }
+
+    private static function settings(int $surveyId): array
+    {
+        $row = Db::table('survey_settings')->where('survey_id', $surveyId)->find();
+        return $row === null ? [] : (is_array($row) ? $row : $row->toArray());
+    }
+
+    private static function sanitizeSettings(array $settings, int $surveyId): array
+    {
+        $hasPassword = (string) (self::settings($surveyId)['access_password'] ?? '') !== '';
+        unset($settings['access_password']);
+        $settings['requires_password'] = $hasPassword;
+
+        return $settings;
+    }
+
+    private static function assertAccessAllowed(array $survey, array $settings, array $payload, array $context): void
+    {
+        $now = time();
+        if (!empty($settings['start_at']) && $now < (int) strtotime((string) $settings['start_at'])) {
+            throw ApiException::validation('问卷尚未开放');
         }
-        if ($row === null) {
-            $row = Db::table('surveys')->where('id', $surveyId)->find();
-            if ($row === null) {
-                throw ApiException::shareHashNotFound();
-            }
-            $json = $row['draft_json'] ?? null;
-        } else {
-            $json = $row['snapshot_json'] ?? null;
+        if (!empty($settings['end_at']) && $now > (int) strtotime((string) $settings['end_at'])) {
+            throw ApiException::validation('问卷已结束');
         }
 
-        $decoded = is_string($json) ? json_decode($json, true) : null;
-        return is_array($decoded) ? $decoded : [];
+        $password = (string) ($settings['access_password'] ?? '');
+        if ($password !== '') {
+            $provided = trim((string) ($payload['access_password'] ?? ''));
+            if ($provided === '' || !self::verifyPassword($provided, $password)) {
+                throw ApiException::validation('访问密码错误');
+            }
+        }
+
+        $surveyId = (int) $survey['id'];
+        $teamId = (int) $survey['team_id'];
+        $maxResponses = (int) ($settings['max_responses'] ?? 0);
+        if ($maxResponses > 0) {
+            $count = Db::table('answer_records')
+                ->join('surveys', 'surveys.id=answer_records.survey_id')
+                ->where('surveys.team_id', $teamId)
+                ->where('surveys.id', $surveyId)
+                ->where('answer_records.status', 'valid')
+                ->count();
+            if ($count >= $maxResponses) {
+                throw ApiException::rateLimited('答卷数量已达上限');
+            }
+        }
+
+        $perIpLimit = (int) ($settings['per_ip_limit'] ?? 0);
+        $ip = trim((string) ($context['ip'] ?? ''));
+        if ($perIpLimit > 0 && $ip !== '') {
+            $count = Db::table('answer_records')
+                ->join('surveys', 'surveys.id=answer_records.survey_id')
+                ->where('surveys.team_id', $teamId)
+                ->where('surveys.id', $surveyId)
+                ->where('answer_records.ip', $ip)
+                ->count();
+            if ($count >= $perIpLimit) {
+                throw ApiException::rateLimited('当前 IP 答卷数量已达上限');
+            }
+        }
+
+        $perDeviceLimit = (int) ($settings['per_device_limit'] ?? 0);
+        $fingerprint = trim((string) ($context['device_fingerprint'] ?? ''));
+        if ($perDeviceLimit > 0 && $fingerprint !== '') {
+            $count = Db::table('answer_records')
+                ->join('answer_sessions', 'answer_sessions.id=answer_records.session_id')
+                ->join('surveys', 'surveys.id=answer_records.survey_id')
+                ->where('surveys.team_id', $teamId)
+                ->where('surveys.id', $surveyId)
+                ->where('answer_sessions.device_fingerprint', $fingerprint)
+                ->count();
+            if ($count >= $perDeviceLimit) {
+                throw ApiException::rateLimited('当前设备答卷数量已达上限');
+            }
+        }
+
+        $perUserLimit = (int) ($settings['per_user_limit'] ?? 0);
+        $respondentId = (int) ($payload['respondent_id'] ?? 0);
+        if ($perUserLimit > 0 && $respondentId > 0) {
+            $count = Db::table('answer_records')
+                ->join('surveys', 'surveys.id=answer_records.survey_id')
+                ->where('surveys.team_id', $teamId)
+                ->where('surveys.id', $surveyId)
+                ->where('answer_records.respondent_id', $respondentId)
+                ->count();
+            if ($count >= $perUserLimit) {
+                throw ApiException::rateLimited('当前用户答卷数量已达上限');
+            }
+        }
+    }
+
+    private static function verifyPassword(string $plain, string $stored): bool
+    {
+        if (str_starts_with($stored, '$2y$') || str_starts_with($stored, '$argon2')) {
+            return password_verify($plain, $stored);
+        }
+
+        return hash_equals($stored, $plain);
+    }
+
+    /**
+     * @return array{0: array, 1: array, 2: array}
+     */
+    private static function applyLogic(array $session, array $snapshot, array $answers): array
+    {
+        $contextMap = [];
+        foreach (self::rawDraftAnswers((int) $session['id']) as $answer) {
+            $code = strtoupper(trim((string) ($answer['question_code'] ?? '')));
+            if ($code !== '') {
+                $contextMap[$code] = $answer;
+            }
+        }
+        foreach ($answers as $answer) {
+            if (!is_array($answer)) {
+                continue;
+            }
+            $code = strtoupper(trim((string) ($answer['question_code'] ?? '')));
+            if ($code !== '') {
+                $contextMap[$code] = $answer;
+            }
+        }
+
+        $logic = LogicEvaluator::evaluate($snapshot, array_values($contextMap));
+        $hidden = $logic['hidden_question_codes'];
+        $hiddenMap = array_fill_keys($hidden, true);
+
+        $filtered = [];
+        foreach ($answers as $answer) {
+            if (!is_array($answer)) {
+                $filtered[] = $answer;
+                continue;
+            }
+            $code = strtoupper(trim((string) ($answer['question_code'] ?? '')));
+            if ($code !== '' && isset($hiddenMap[$code])) {
+                continue;
+            }
+            $filtered[] = $answer;
+        }
+
+        if ($hidden !== []) {
+            Db::table('answers')
+                ->where('session_id', (int) $session['id'])
+                ->where('record_id', 0)
+                ->whereIn('question_code', $hidden)
+                ->delete();
+        }
+
+        return [$filtered, $hidden, $logic];
+    }
+
+    private static function rawDraftAnswers(int $sessionId): array
+    {
+        $rows = Db::table('answers')
+            ->where('session_id', $sessionId)
+            ->where('record_id', 0)
+            ->order('id', 'asc')
+            ->select()
+            ->toArray();
+
+        return array_map(static function ($row): array {
+            return is_array($row) ? $row : $row->toArray();
+        }, $rows);
+    }
+
+    private static function formatDraftAnswers(array $answers): array
+    {
+        $formatted = [];
+        foreach ($answers as $row) {
+            $json = json_decode((string) ($row['answer_json'] ?? ''), true);
+            if (!is_array($json)) {
+                $json = [];
+            }
+            if ((int) ($row['is_sensitive'] ?? 0) === 1) {
+                $masked = (string) ($row['masked_text'] ?? '******');
+                $json = ['masked' => $masked];
+                $text = $masked;
+            } else {
+                $text = $row['answer_text'] ?? null;
+            }
+
+            $formatted[] = [
+                'question_code' => strtoupper((string) ($row['question_code'] ?? '')),
+                'answer_json' => $json,
+                'answer_text' => $text,
+            ];
+        }
+
+        return $formatted;
     }
 
     private static function prepareAnswer(array $answer, int $surveyId, int $sessionId): array
@@ -262,8 +486,89 @@ final class AnswerService
             'key_version' => 1,
             'masked_text' => $masked,
             'is_sensitive' => $sensitive ? 1 : 0,
+            'score' => self::optionScore($answer, $surveyId),
             'created_at' => date('Y-m-d H:i:s'),
         ];
+    }
+
+    private static function optionScore(array $answer, int $surveyId): ?float
+    {
+        $questionId = (int) ($answer['question_id'] ?? 0);
+        if ($questionId <= 0) {
+            return null;
+        }
+
+        $question = Db::table('questions')
+            ->field('id')
+            ->where('id', $questionId)
+            ->where('survey_id', $surveyId)
+            ->whereNull('deleted_at')
+            ->find();
+        if ($question === null) {
+            return null;
+        }
+
+        $options = Db::table('options')
+            ->field('id,code,score')
+            ->where('question_id', $questionId)
+            ->select()
+            ->toArray();
+        $byCode = [];
+        $byId = [];
+        foreach ($options as $option) {
+            $byCode[strtoupper((string) $option['code'])] = $option['score'];
+            $byId[(string) $option['id']] = $option['score'];
+        }
+
+        $json = $answer['answer_json'] ?? [];
+        if (!is_array($json)) {
+            return null;
+        }
+
+        $selected = [];
+        foreach (['option_code', 'option_id'] as $key) {
+            if (isset($json[$key])) {
+                $selected[] = $json[$key];
+            }
+        }
+        foreach (['option_codes', 'option_ids'] as $key) {
+            if (is_array($json[$key] ?? null)) {
+                $selected = array_merge($selected, $json[$key]);
+            }
+        }
+        foreach (['items', 'rows'] as $key) {
+            if (!is_array($json[$key] ?? null)) {
+                continue;
+            }
+            foreach ($json[$key] as $item) {
+                if (!is_array($item)) {
+                    continue;
+                }
+                foreach (['option_code', 'option_id', 'option_codes', 'option_ids'] as $itemKey) {
+                    if (isset($item[$itemKey])) {
+                        if (is_array($item[$itemKey])) {
+                            $selected = array_merge($selected, $item[$itemKey]);
+                        } else {
+                            $selected[] = $item[$itemKey];
+                        }
+                    }
+                }
+            }
+        }
+
+        $total = 0.0;
+        $count = 0;
+        foreach ($selected as $value) {
+            $key = strtoupper(trim((string) $value));
+            $score = $byCode[$key] ?? $byId[$key] ?? null;
+            if ($score === null || $score === '') {
+                continue;
+            }
+            $total += (float) $score;
+            $count++;
+        }
+
+        return $count > 0 ? $total : null;
     }
 
     private static function resolveChannelId(int $surveyId, mixed $code): ?int

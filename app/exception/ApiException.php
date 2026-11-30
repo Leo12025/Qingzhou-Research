@@ -39,9 +39,12 @@ class ApiException extends RuntimeException
         return self::of('AUTH_FORBIDDEN', '无权访问该资源', 403);
     }
 
-    public static function validation(string $message = '参数校验失败', array $errors = []): self
-    {
-        return self::of('VALIDATION_FAILED', $message, 422, $errors);
+    public static function validation(
+        string $message = '参数校验失败',
+        array $errors = [],
+        ?Throwable $previous = null
+    ): self {
+        return new self('VALIDATION_FAILED', $message, 422, $errors, $previous);
     }
 
     public static function idempotencyConflict(): self
@@ -64,9 +67,9 @@ class ApiException extends RuntimeException
         return self::of('SHARE_HASH_NOT_FOUND', '短链不存在或已失效', 404);
     }
 
-    public static function rateLimited(): self
+    public static function rateLimited(?string $message = null): self
     {
-        return self::of('RATE_LIMITED', '请求过于频繁，请稍后再试', 429);
+        return self::of('RATE_LIMITED', $message ?? '请求过于频繁，请稍后再试', 429);
     }
 
     public static function internalError(): self

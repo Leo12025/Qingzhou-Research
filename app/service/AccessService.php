@@ -38,6 +38,41 @@ final class AccessService
         return $current >= $required;
     }
 
+    public static function userIsActive(int $userId): bool
+    {
+        $row = Db::table('users')
+            ->field('id,status')
+            ->where('id', $userId)
+            ->where('status', 1)
+            ->find();
+
+        return $row !== null;
+    }
+
+    public static function userTeams(int $userId): array
+    {
+        $rows = Db::table('team_members')
+            ->join('teams', 'teams.id=team_members.team_id')
+            ->field('teams.id,teams.name,team_members.role')
+            ->where('team_members.user_id', $userId)
+            ->order('team_members.id', 'asc')
+            ->select();
+
+        return array_map(static function ($row): array {
+            return is_array($row) ? $row : $row->toArray();
+        }, $rows->toArray());
+    }
+
+    public static function teamRole(int $userId, int $teamId): ?string
+    {
+        $membership = self::teamMembership($userId, $teamId);
+        if ($membership === null) {
+            return null;
+        }
+
+        return (string) ($membership['role'] ?? 'viewer');
+    }
+
     public static function surveyContext(int $surveyId): ?array
     {
         $row = Db::table('surveys')

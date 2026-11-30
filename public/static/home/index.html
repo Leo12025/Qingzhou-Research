@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="轻舟调研——一个工作台完成问卷、表单、考试与投票的设计、发布、回收和分析。">
+  <title>轻舟调研 · 问卷 / 表单 / 考试 / 投票一体化平台</title>
+  <link rel="stylesheet" href="/static/home/styles.css">
+</head>
+<body>
+  <div class="page-glow page-glow--one" aria-hidden="true"></div>
+  <div class="page-glow page-glow--two" aria-hidden="true"></div>
+
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="brand" href="/" aria-label="轻舟调研首页">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" role="img"><path d="M8 6h13a3 3 0 0 1 3 3v17l-9.5-5L5 26V9a3 3 0 0 1 3-3Z"/><path d="M11 12h10M11 16h7"/></svg>
+        </span>
+        <span class="brand-text">轻舟调研</span>
+      </a>
+      <button class="nav-toggle" type="button" id="navToggle" aria-label="展开导航" aria-expanded="false">
+        <span></span><span></span><span></span>
+      </button>
+      <nav class="site-nav" id="siteNav" aria-label="主导航">
+        <a href="#capabilities">核心能力</a>
+        <a href="#workflow">使用流程</a>
+        <a href="#roles">适用角色</a>
+        <a href="/admin">管理端</a>
+        <a class="button button--small button--primary" href="/admin">登录 / 注册</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero shell">
+      <div class="hero-copy">
+        <div class="eyebrow"><span class="eyebrow-dot"></span> 问卷 · 表单 · 考试 · 投票，一个平台搞定</div>
+        <h1>把每一次收集<br><span>变成清晰的决策</span></h1>
+        <p class="hero-lead">从问卷设计、逻辑跳转、审批发布，到多渠道分享、实时统计和答卷明细，轻舟调研让团队用更短的时间获得更可信的数据。</p>
+        <div class="hero-actions">
+          <a class="button button--primary" href="/admin">进入管理端 <span aria-hidden="true">→</span></a>
+          <a class="button button--ghost" href="#workflow">了解工作流程</a>
+        </div>
+        <div class="hero-note">无需安装 · 浏览器直接使用 · 移动端友好</div>
+      </div>
+
+      <div class="hero-visual" aria-label="产品界面示意">
+        <div class="mock-window">
+          <div class="mock-topbar">
+            <span class="mock-dots"><i></i><i></i><i></i></span>
+            <span class="mock-url">wj.localhost / admin</span>
+          </div>
+          <div class="mock-body">
+            <aside class="mock-sidebar">
+              <span class="mock-logo"></span>
+              <span class="mock-line mock-line--short"></span>
+              <span class="mock-line"></span>
+              <span class="mock-line"></span>
+              <span class="mock-line mock-line--short"></span>
+            </aside>
+            <div class="mock-content">
+              <div class="mock-heading">
+                <span class="mock-title"></span>
+                <span class="mock-pill"></span>
+              </div>
+              <div class="mock-cards">
+                <div class="mock-card"><b>128</b><span>总问卷</span></div>
+                <div class="mock-card"><b>4,920</b><span>回收量</span></div>
+                <div class="mock-card"><b>86%</b><span>完成率</span></div>
+              </div>
+              <div class="mock-chart">
+                <span style="--h:38%"></span><span style="--h:56%"></span><span style="--h:44%"></span>
+                <span style="--h:72%"></span><span style="--h:64%"></span><span style="--h:88%"></span>
+                <span style="--h:76%"></span><span style="--h:94%"></span>
+              </div>
+              <div class="mock-row"><span></span><span></span><span></span></div>
+              <div class="mock-row"><span></span><span></span><span></span></div>
+            </div>
+          </div>
+        </div>
+        <div class="float-card float-card--top">
+          <span class="float-icon">✓</span>
+          <div><strong>答卷已提交</strong><small>自动保存，不丢失进度</small></div>
+        </div>
+        <div class="float-card float-card--bottom">
+          <div class="float-ring">72%</div>
+          <div><strong>收集进度</strong><small>本周期目标已完成</small></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="trust shell reveal" aria-label="平台数据">
+      <div><strong>4</strong><span>覆盖场景</span></div>
+      <div><strong>30+</strong><span>内置题型</span></div>
+      <div><strong>1</strong><span>统一工作台</span></div>
+      <div><strong>100%</strong><span>自主可控</span></div>
+    </section>
+
+    <section class="section shell reveal" id="capabilities">
+      <div class="section-head">
+        <div>
+          <p class="section-kicker">核心能力</p>
+          <h2>四种收集场景，一致的使用体验</h2>
+        </div>
+        <p class="section-desc">同一套编辑器与统计体系，按业务需要切换场景，减少学习和维护成本。</p>
+      </div>
+      <div class="feature-grid">
+        <article class="feature-card">
+          <div class="feature-icon feature-icon--blue" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M8 4h8a2 2 0 0 1 2 2v14l-6-3-6 3V6a2 2 0 0 1 2-2Z"/><path d="M9.5 9h5M9.5 12.5h5"/></svg>
+          </div>
+          <h3>专业问卷</h3>
+          <p>单选、多选、矩阵、排序、打分等丰富题型，配合逻辑跳转与必答校验，让问卷更聪明。</p>
+          <ul><li>逻辑规则与隐藏题</li><li>审批发布与版本快照</li><li>渠道短链与访问密码</li></ul>
+        </article>
+        <article class="feature-card">
+          <div class="feature-icon feature-icon--teal" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 12h7M9 16h7"/></svg>
+          </div>
+          <h3>业务表单</h3>
+          <p>报名登记、反馈收集、资产申领等场景开箱即用，支持手机号、邮箱、日期等格式校验。</p>
+          <ul><li>草稿自动保存</li><li>必填与格式校验</li><li>答卷明细检索</li></ul>
+        </article>
+        <article class="feature-card">
+          <div class="feature-icon feature-icon--violet" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M7 3h10a2 2 0 0 1 2 2v16l-7-3-7 3V5a2 2 0 0 1 2-2Z"/><path d="m9.5 11.8 1.8 1.8 3.4-3.6"/></svg>
+          </div>
+          <h3>在线考试</h3>
+          <p>判断题、填空题、简答题与考试配置，提交后自动计算成绩，适合培训考核和知识测评。</p>
+          <ul><li>题型与分值配置</li><li>成绩即时反馈</li><li>考试状态管理</li></ul>
+        </article>
+        <article class="feature-card">
+          <div class="feature-icon feature-icon--amber" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M5 11h14v9H5z"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/><path d="M12 14v3"/></svg>
+          </div>
+          <h3>投票征集</h3>
+          <p>用简洁的链接收集意见与选择，实时查看选项占比和趋势，快速形成共识。</p>
+          <ul><li>邀请令牌防重复</li><li>选项条形图</li><li>趋势与渠道分析</li></ul>
+        </article>
+      </div>
+    </section>
+
+    <section class="section section--soft reveal" id="workflow">
+      <div class="shell">
+        <div class="section-head">
+          <div>
+            <p class="section-kicker">使用流程</p>
+            <h2>从创建到洞察，只需四步</h2>
+          </div>
+          <p class="section-desc">每一步都有清晰的状态反馈，团队协作者也能随时了解进度。</p>
+        </div>
+        <ol class="steps">
+          <li class="step">
+            <span class="step-no">01</span>
+            <h3>搭建内容</h3>
+            <p>选择题型、设置选项与校验规则，所见即所得地编辑问卷结构。</p>
+          </li>
+          <li class="step">
+            <span class="step-no">02</span>
+            <h3>发布分享</h3>
+            <p>发布生成独立短链，按渠道追踪来源，也可设置密码或邀请令牌。</p>
+          </li>
+          <li class="step">
+            <span class="step-no">03</span>
+            <h3>持续回收</h3>
+            <p>答题端本地保存与自动上传，断网重填不丢失；提交结果幂等可靠。</p>
+          </li>
+          <li class="step">
+            <span class="step-no">04</span>
+            <h3>分析决策</h3>
+            <p>概览数字、题目占比、趋势与答卷明细一站式查看，结论更直观。</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="section shell reveal" id="roles">
+      <div class="section-head">
+        <div>
+          <p class="section-kicker">适用角色</p>
+          <h2>不同角色，都能找到自己的节奏</h2>
+        </div>
+      </div>
+      <div class="role-grid">
+        <article class="role-card">
+          <div class="role-avatar role-avatar--blue">研</div>
+          <div><h3>调研发起人</h3><p>快速创建问卷、配置逻辑、提交审批并跟踪回收进度。</p></div>
+        </article>
+        <article class="role-card">
+          <div class="role-avatar role-avatar--teal">管</div>
+          <div><h3>团队管理员</h3><p>统一团队空间、审批发布请求、管理成员与共享渠道。</p></div>
+        </article>
+        <article class="role-card">
+          <div class="role-avatar role-avatar--violet">答</div>
+          <div><h3>受访者</h3><p>手机端卡片式作答，自动保存进度，提交后即时查看结果。</p></div>
+        </article>
+        <article class="role-card">
+          <div class="role-avatar role-avatar--amber">析</div>
+          <div><h3>数据分析者</h3><p>按题目查看选项分布、按日期查看趋势、按答卷查看原始明细。</p></div>
+        </article>
+      </div>
+    </section>
+
+    <section class="cta shell reveal">
+      <div>
+        <p class="section-kicker">开始使用</p>
+        <h2>把问题交给轻舟，把答案留给决策</h2>
+        <p>进入管理端即可登录或注册团队，立即创建第一份问卷。</p>
+      </div>
+      <div class="cta-actions">
+        <a class="button button--primary button--large" href="/admin">进入管理端 <span aria-hidden="true">→</span></a>
+        <a class="button button--light" href="/admin">登录 / 注册</a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <div class="footer-brand">
+        <span class="brand-mark brand-mark--small" aria-hidden="true">
+          <svg viewBox="0 0 32 32"><path d="M8 6h13a3 3 0 0 1 3 3v17l-9.5-5L5 26V9a3 3 0 0 1 3-3Z"/><path d="M11 12h10M11 16h7"/></svg>
+        </span>
+        <span>轻舟调研</span>
+      </div>
+      <p>问卷 · 表单 · 考试 · 投票，一体化数据收集平台</p>
+      <p class="copyright">© <span id="year">2026</span> 轻舟调研</p>
+    </div>
+  </footer>
+
+  <script src="/static/home/app.js"></script>
+</body>
+</html>

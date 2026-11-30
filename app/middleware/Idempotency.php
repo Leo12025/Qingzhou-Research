@@ -31,12 +31,13 @@ class Idempotency
             ]);
         }
 
-        $userId = (int) $request->api_user_id;
-        $cacheKey = 'idem:' . hash('sha256', $userId . '|' . $key);
-        $fingerprint = hash('sha256', json_encode([
-            'user_id' => $userId,
+        $path = strtolower(trim($request->pathinfo(), '/'));
+        $scope = self::scope($request);
+        $cacheKey = 'idem:' . hash('sha256', $scope . '|' . strtoupper($request->method()) . '|' . $path . '|' . $key);
+        $fingerprint = hash('sha256', (string) json_encode([
+            'scope' => $scope,
             'method' => strtoupper($request->method()),
-            'path' => $request->pathinfo(),
+            'path' => $path,
             'body' => $request->getContent(),
         ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
 
@@ -65,5 +66,24 @@ class Idempotency
         }
 
         return $response;
+    }
+
+    private static function scope(Request $request): string
+    {
+        $userId = (int) $request->api_user_id;
+        if ($userId > 0) {
+            return 'user:' . $userId;
+        }
+
+        $fingerprint = trim((string) $request->header('X-Device-Fingerprint', ''));
+        if ($fingerprint !== '') {
+            return 'device:' . $fingerprint;
+        }
+
+        if (preg_match('#(?:^|/)sessions/([^/]+)#', $request->pathinfo(), $matches) === 1) {
+            return 'session:' . $matches[1];
+        }
+
+        return 'ip:' . $request->ip();
     }
 }

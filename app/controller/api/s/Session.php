@@ -15,6 +15,11 @@ class Session extends ApiController
         return $this->success(AnswerService::questions($token));
     }
 
+    public function answers(string $token): Response
+    {
+        return $this->success(AnswerService::draftAnswers($token));
+    }
+
     public function saveAnswers(string $token): Response
     {
         $answers = $this->request->param('answers', []);

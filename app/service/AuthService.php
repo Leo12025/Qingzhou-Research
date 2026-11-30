@@ -1,0 +1,220 @@
+<?php
+
+declare(strict_types=1);
+
+namespace app\service;
+
+use app\exception\ApiException;
+use think\facade\Db;
+use Throwable;
+
+final class AuthService
+{
+    public static function register(array $payload): array
+    {
+        $username = self::normalizeUsername($payload['username'] ?? '');
+        $password = (string) ($payload['password'] ?? '');
+        if ($password === '') {
+            throw ApiException::validation('密码不能为空', [
+                'password' => ['不能为空'],
+            ]);
+        }
+
+        $exists = Db::table('users')->where('username', $username)->find();
+        if ($exists !== null) {
+            throw ApiException::validation('用户名已存在', [
+                'username' => ['该用户名已被占用'],
+            ]);
+        }
+
+        $realName = trim((string) ($payload['real_name'] ?? ''));
+        $teamName = trim((string) ($payload['team_name'] ?? ''));
+        if ($teamName === '') {
+            $teamName = $username . '的团队';
+        }
+        $now = date('Y-m-d H:i:s');
+
+        Db::startTrans();
+        try {
+            $userId = (int) Db::table('users')->insertGetId([
+                'username' => $username,
+                'email' => null,
+                'phone' => null,
+                'real_name' => $realName !== '' ? $realName : null,
+                'password_hash' => password_hash($password, PASSWORD_BCRYPT, ['cost' => 12]),
+                'status' => 1,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+
+            $teamId = (int) Db::table('teams')->insertGetId([
+                'name' => $teamName,
+                'owner_id' => $userId,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+
+            Db::table('team_members')->insert([
+                'team_id' => $teamId,
+                'user_id' => $userId,
+                'role' => 'owner',
+                'created_at' => $now,
+            ]);
+
+            Db::commit();
+        } catch (Throwable $exception) {
+            Db::rollback();
+            throw ApiException::validation('注册失败，用户名可能已存在', [
+                'username' => ['该用户名已被占用'],
+            ], $exception);
+        }
+
+        return self::authPayload($userId, $teamId, $username, $now);
+    }
+
+    public static function login(array $payload): array
+    {
+        $username = self::normalizeUsername($payload['username'] ?? '');
+        $password = (string) ($payload['password'] ?? '');
+
+        $user = Db::table('users')->where('username', $username)->find();
+        if ($user === null || !password_verify($password, (string) ($user['password_hash'] ?? ''))) {
+            throw ApiException::validation('用户名或密码错误');
+        }
+        if ((int) ($user['status'] ?? 0) !== 1) {
+            throw ApiException::authForbidden();
+        }
+
+        $userId = (int) $user['id'];
+        $now = date('Y-m-d H:i:s');
+        Db::table('users')->where('id', $userId)->update([
+            'last_login_at' => $now,
+            'updated_at' => $now,
+        ]);
+
+        $teams = AccessService::userTeams($userId);
+        if ($teams === []) {
+            throw ApiException::authForbidden();
+        }
+        $teamId = (int) ($teams[0]['id'] ?? 0);
+
+        return self::authPayload($userId, $teamId, (string) $user['username'], $now);
+    }
+
+    public static function profile(int $userId, int $teamId): array
+    {
+        $user = Db::table('users')
+            ->field('id,username,real_name,email,phone,status')
+            ->where('id', $userId)
+            ->find();
+        if ($user === null) {
+            throw ApiException::authRequired();
+        }
+        if ((int) ($user['status'] ?? 0) !== 1) {
+            throw ApiException::authForbidden();
+        }
+
+        $teams = AccessService::userTeams($userId);
+        $team = null;
+        foreach ($teams as $item) {
+            if ((int) ($item['id'] ?? 0) === $teamId) {
+                $team = $item;
+                break;
+            }
+        }
+        if ($team === null) {
+            throw ApiException::authForbidden();
+        }
+
+        return [
+            'user_id' => $userId,
+            'team_id' => $teamId,
+            'user' => [
+                'id' => (int) $user['id'],
+                'username' => (string) $user['username'],
+                'real_name' => $user['real_name'] ?? null,
+                'email' => $user['email'] ?? null,
+                'phone' => $user['phone'] ?? null,
+            ],
+            'team' => [
+                'id' => (int) $team['id'],
+                'name' => (string) $team['name'],
+                'role' => (string) $team['role'],
+            ],
+            'teams' => $teams,
+            'permissions' => self::permissions((string) $team['role']),
+        ];
+    }
+
+    private static function authPayload(int $userId, int $teamId, string $username, string $now): array
+    {
+        $role = AccessService::teamRole($userId, $teamId) ?? 'owner';
+        $token = JwtService::issue([
+            'sub' => $userId,
+            'username' => $username,
+            'team_id' => $teamId,
+            'role' => $role,
+        ], (string) env('JWT_SECRET', 'change-me'), (int) env('JWT_TTL', 7200), (string) env('JWT_ALG', 'HS256'));
+
+        return [
+            'token' => $token,
+            'user' => [
+                'id' => $userId,
+                'username' => $username,
+                'real_name' => self::realName($userId),
+            ],
+            'team' => [
+                'id' => $teamId,
+                'name' => self::teamName($teamId),
+                'role' => $role,
+            ],
+            'teams' => AccessService::userTeams($userId),
+        ];
+    }
+
+    private static function normalizeUsername(mixed $value): string
+    {
+        $username = strtolower(trim((string) $value));
+        if ($username === '' || strlen($username) > 64) {
+            throw ApiException::validation('用户名需为 1~64 位字符', [
+                'username' => ['不能为空且长度不能超过 64'],
+            ]);
+        }
+
+        return $username;
+    }
+
+    private static function realName(int $userId): ?string
+    {
+        $row = Db::table('users')->field('real_name')->where('id', $userId)->find();
+        return $row === null ? null : ($row['real_name'] ?? null);
+    }
+
+    private static function teamName(int $teamId): string
+    {
+        $row = Db::table('teams')->field('name')->where('id', $teamId)->find();
+        return $row === null ? '' : (string) ($row['name'] ?? '');
+    }
+
+    private static function permissions(string $role): array
+    {
+        $base = ['survey:view'];
+        if (in_array($role, ['analyst', 'editor', 'owner'], true)) {
+            $base[] = 'survey:analyze';
+            $base[] = 'response:view';
+        }
+        if (in_array($role, ['editor', 'owner'], true)) {
+            $base[] = 'survey:create';
+            $base[] = 'survey:edit';
+            $base[] = 'survey:publish';
+            $base[] = 'survey:request_approval';
+        }
+        if ($role === 'owner') {
+            $base[] = 'team:manage';
+            $base[] = 'approval:decide';
+            $base[] = 'survey:delete';
+        }
+
+        return $base;
+    }
+}
