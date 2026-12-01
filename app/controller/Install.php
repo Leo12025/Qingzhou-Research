@@ -218,8 +218,9 @@ class Install extends BaseController
 
     private function applyDatabaseConfig(array $dbConfig): void
     {
-        Config::set('database.default', 'mysql');
-        Config::set('database.connections.mysql', [
+        $database = Config::get('database', []);
+        $database['default'] = 'mysql';
+        $database['connections']['mysql'] = [
             'type' => 'mysql',
             'hostname' => $dbConfig['DB_HOST'],
             'database' => $dbConfig['DB_NAME'],
@@ -236,7 +237,8 @@ class Install extends BaseController
             'break_reconnect' => false,
             'trigger_sql' => false,
             'fields_cache' => false,
-        ]);
+        ];
+        Config::set($database, 'database');
     }
 
     private function createAdministrator(array $admin): void
