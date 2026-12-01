@@ -12,6 +12,28 @@ final class AuthService
 {
     public static function register(array $payload): array
     {
+        $mode = PlatformSettingsService::registrationMode();
+        if (!in_array($mode, ['open', 'closed', 'invite', 'link'], true)) {
+            throw ApiException::of('REGISTRATION_DISABLED', '注册方式配置异常，请联系管理员', 403);
+        }
+        if ($mode === 'closed') {
+            throw ApiException::of('REGISTRATION_DISABLED', '注册已关闭', 403);
+        }
+        $tokenRow = null;
+        $inviteTeamId = 0;
+        if ($mode === 'invite' || $mode === 'link') {
+            $tokenRow = RegistrationTokenService::assertUsable(
+                (string) ($payload['registration_token'] ?? ''),
+                $mode
+            );
+            $inviteTeamId = (int) ($tokenRow['team_id'] ?? 0);
+            if ($inviteTeamId > 0 && Db::table('teams')->where('id', $inviteTeamId)->find() === null) {
+                throw ApiException::validation('邀请团队不存在，请联系管理员', [
+                    'registration_token' => ['邀请团队已不可用'],
+                ]);
+            }
+        }
+
         $username = self::normalizeUsername($payload['username'] ?? '');
         $password = (string) ($payload['password'] ?? '');
         if ($password === '') {
@@ -47,21 +69,34 @@ final class AuthService
                 'updated_at' => $now,
             ]);
 
-            $teamId = (int) Db::table('teams')->insertGetId([
-                'name' => $teamName,
-                'owner_id' => $userId,
-                'created_at' => $now,
-                'updated_at' => $now,
-            ]);
+            if ($inviteTeamId > 0) {
+                $teamId = $inviteTeamId;
+                $role = RegistrationTokenService::INVITE_ROLE;
+            } else {
+                $teamId = (int) Db::table('teams')->insertGetId([
+                    'name' => $teamName,
+                    'owner_id' => $userId,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+                $role = 'owner';
+            }
 
             Db::table('team_members')->insert([
                 'team_id' => $teamId,
                 'user_id' => $userId,
-                'role' => 'owner',
+                'role' => $role,
                 'created_at' => $now,
             ]);
 
+            if ($tokenRow !== null) {
+                RegistrationTokenService::consume((int) $tokenRow['id'], $mode);
+            }
+
             Db::commit();
+        } catch (ApiException $exception) {
+            Db::rollback();
+            throw $exception;
         } catch (Throwable $exception) {
             Db::rollback();
             throw ApiException::validation('注册失败，用户名可能已存在', [
@@ -135,11 +170,14 @@ final class AuthService
                 'real_name' => $user['real_name'] ?? null,
                 'email' => $user['email'] ?? null,
                 'phone' => $user['phone'] ?? null,
+                'is_platform_admin' => AccessService::isPlatformAdmin($userId),
             ],
             'team' => [
                 'id' => (int) $team['id'],
                 'name' => (string) $team['name'],
                 'role' => (string) $team['role'],
+                'advanced_enabled' => AdvancedService::isEnabled((int) $team['id']),
+                'wecom_enabled' => AdvancedService::isEnabled((int) $team['id']),
             ],
             'teams' => $teams,
             'permissions' => self::permissions((string) $team['role']),
@@ -162,6 +200,7 @@ final class AuthService
                 'id' => $userId,
                 'username' => $username,
                 'real_name' => self::realName($userId),
+                'is_platform_admin' => AccessService::isPlatformAdmin($userId),
             ],
             'team' => [
                 'id' => $teamId,
