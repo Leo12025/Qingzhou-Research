@@ -38,6 +38,10 @@ Route::get('install', 'Install/index');
 Route::post('install/check', 'Install/check');
 Route::post('install/run', 'Install/run');
 
+Route::get('upgrade', 'Upgrade/index');
+Route::post('upgrade/check', 'Upgrade/check');
+Route::post('upgrade/run', 'Upgrade/run');
+
 Route::get('', static function () use ($renderStaticPage) {
     return $renderStaticPage('home/index.html');
 });
@@ -102,10 +106,6 @@ Route::group('api/v1', function () {
     Route::get('team-center/users', 'api.v1.TeamCenter/users');
     Route::post('team-center/users', 'api.v1.TeamCenter/saveUser');
     Route::put('team-center/users/:id', 'api.v1.TeamCenter/saveUser');
-    Route::get('team-center/members', 'api.v1.TeamCenter/members');
-    Route::post('team-center/members', 'api.v1.TeamCenter/addMember');
-    Route::put('team-center/members/:id', 'api.v1.TeamCenter/updateMember');
-    Route::delete('team-center/members/:id', 'api.v1.TeamCenter/deleteMember');
     Route::get('team-center/registration-tokens', 'api.v1.TeamCenter/registrationTokens');
     Route::post('team-center/registration-tokens', 'api.v1.TeamCenter/createRegistrationToken');
     Route::put('team-center/registration-tokens/:id', 'api.v1.TeamCenter/disableRegistrationToken');

@@ -85,6 +85,23 @@ php think migrate:run
 'APP_ENV' => 'production',
 ```
 
+## 升级流程
+
+已安装环境更新代码时，先在服务器完成文件更新，再访问 `/upgrade`。升级向导只执行数据库迁移，不会重写 `runtime/settings.php`、不会创建管理员，也不会改写 `runtime/install.lock`。
+
+升级入口要求平台管理员登录；未登录会跳转到 `/admin`。升级过程会持有 `runtime/upgrade.lock`，避免并发重复迁移。
+
+```bash
+# 1. 更新代码（Git 或部署平台的 upgrade 流程）
+# 2. 检查迁移状态
+php think migrate:status
+
+# 3. 如需手工迁移，也可直接执行；与 /upgrade 页面等价
+php think migrate:run
+```
+
+升级前请备份数据库以及 `runtime/settings.php`、`runtime/install.lock`。
+
 ## 配置说明
 
 所有应用配置集中在 `runtime/settings.php`，该文件由安装向导生成并已被忽略提交；项目不保留环境变量文件。

@@ -45,11 +45,6 @@ class TeamCenter extends ApiController
         return $this->success(TeamCenterService::users($this->teamId()));
     }
 
-    public function members(): Response
-    {
-        return $this->success(TeamCenterService::members($this->teamId()));
-    }
-
     public function saveUser(int $id = 0): Response
     {
         $payload = $this->request->param();
@@ -62,30 +57,6 @@ class TeamCenter extends ApiController
             $this->teamId(),
             $payload
         ));
-    }
-
-    public function addMember(): Response
-    {
-        return $this->success(TeamCenterService::addMember(
-            $this->userId(),
-            $this->teamId(),
-            $this->request->param()
-        ));
-    }
-
-    public function updateMember(int $id): Response
-    {
-        return $this->success(TeamCenterService::updateMember(
-            $this->userId(),
-            $this->teamId(),
-            $id,
-            $this->request->param()
-        ));
-    }
-
-    public function deleteMember(int $id): Response
-    {
-        return $this->success(TeamCenterService::removeMember($this->userId(), $this->teamId(), $id));
     }
 
     public function registrationTokens(): Response

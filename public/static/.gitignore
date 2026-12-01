@@ -4,7 +4,9 @@
 !/admin/
 !/answer/
 !/install/
+!/upgrade/
 !/home/**
 !/admin/**
 !/answer/**
 !/install/**
+!/upgrade/**

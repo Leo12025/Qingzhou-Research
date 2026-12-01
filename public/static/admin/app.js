@@ -6605,8 +6605,7 @@
       clear(tabsHost);
       var tabs = [
         { key: 'profile', label: '团队资料' },
-        { key: 'users', label: '本团队用户' },
-        { key: 'members', label: '团队成员' }
+        { key: 'users', label: '本团队用户' }
       ];
       if (isAdvancedTeam(state.team)) tabs.push({ key: 'ai', label: 'AI 配置' });
       tabs.push({ key: 'tokens', label: '注册令牌' });
@@ -6632,8 +6631,6 @@
           host.appendChild(renderProfile(payload.team || {}));
         } else if (activeTab === 'users') {
           host.appendChild(renderUsers(Array.isArray(payload.users) ? payload.users : [], load));
-        } else if (activeTab === 'members') {
-          host.appendChild(renderMembers(Array.isArray(payload.members) ? payload.members : [], load));
         } else if (activeTab === 'ai') {
           api('/api/v1/team-center/settings').then(function (settings) {
             if (serial !== state.routeSerial) return;
@@ -6795,105 +6792,6 @@
             body: body
           }).then(function () {
             toast(editing ? '用户已更新' : '用户已创建', 'success');
-            reload();
-          });
-        }
-      });
-    }
-
-    function renderMembers(items, reload) {
-      var card = el('div', { class: 'card' });
-      var toolbar = el('div', { class: 'toolbar' });
-      toolbar.appendChild(el('button', {
-        class: 'button button--primary',
-        type: 'button',
-        text: '添加成员',
-        onclick: function () { openMemberModal(reload); }
-      }));
-      card.appendChild(el('div', { class: 'card-head' }, el('h3', { text: '团队成员' }), toolbar));
-      if (!items.length) {
-        card.appendChild(el('div', { class: 'empty', text: '当前团队暂无成员' }));
-        return card;
-      }
-      var wrap = el('div', { class: 'table-wrap', style: { border: '0' } });
-      var table = el('table');
-      var tbody = el('tbody');
-      items.forEach(function (item) {
-        var actions = el('div', { class: 'cell-actions' }, el('button', {
-          class: 'button button--small',
-          type: 'button',
-          text: '改角色',
-          onclick: function () { openMemberRoleModal(item, reload); }
-        }));
-        actions.appendChild(el('button', {
-          class: 'button button--small button--danger',
-          type: 'button',
-          text: '移除',
-          onclick: function () {
-            confirmModal('移除成员', '确定移除「' + toText(item.username) + '」吗？', function () {
-              return api('/api/v1/team-center/members/' + item.id, { method: 'DELETE' }).then(function () {
-                toast('成员已移除', 'success');
-                reload();
-              });
-            }, true);
-          }
-        }));
-        tbody.appendChild(el('tr', {},
-          el('td', { class: 'cell-title' }, el('strong', { text: toText(item.username) }), el('small', { text: toText(item.real_name || '') })),
-          el('td', { text: tenantRoleLabel(item.role) }),
-          el('td', {}, tenantBadge(item.status)),
-          el('td', {}, actions)
-        ));
-      });
-      table.appendChild(tbody);
-      wrap.appendChild(table);
-      card.appendChild(wrap);
-      return card;
-    }
-
-    function openMemberModal(reload) {
-      var username = el('input', { class: 'input', type: 'text', placeholder: '已注册用户名或用户 ID' });
-      var role = el('select', { class: 'select' });
-      Object.keys(TENANT_ROLE_LABELS).forEach(function (key) {
-        role.appendChild(el('option', { value: key, text: TENANT_ROLE_LABELS[key] }));
-      });
-      openModal({
-        title: '添加团队成员',
-        body: el('div', { class: 'modal-form' },
-          el('div', { class: 'field' }, el('label', { text: '用户' }), username),
-          el('div', { class: 'field' }, el('label', { text: '角色' }), role)
-        ),
-        confirmText: '添加',
-        onConfirm: function () {
-          var value = username.value.trim();
-          var body = { role: role.value };
-          if (/^\d+$/.test(value)) body.user_id = Number(value);
-          else body.username = value;
-          return api('/api/v1/team-center/members', { method: 'POST', body: body }).then(function () {
-            toast('成员已添加', 'success');
-            reload();
-          });
-        }
-      });
-    }
-
-    function openMemberRoleModal(member, reload) {
-      var role = el('select', { class: 'select' });
-      Object.keys(TENANT_ROLE_LABELS).forEach(function (key) {
-        var option = el('option', { value: key, text: TENANT_ROLE_LABELS[key] });
-        if (member.role === key) option.selected = true;
-        role.appendChild(option);
-      });
-      openModal({
-        title: '修改成员角色',
-        body: el('div', { class: 'field' }, el('label', { text: '角色' }), role),
-        confirmText: '保存',
-        onConfirm: function () {
-          return api('/api/v1/team-center/members/' + member.id, {
-            method: 'PUT',
-            body: { role: role.value }
-          }).then(function () {
-            toast('角色已更新', 'success');
             reload();
           });
         }

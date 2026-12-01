@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>升级轻舟调研</title>
+  <style>
+    :root { color-scheme: light; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; background: #f4f7fb; color: #172033; }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 48px 20px 64px; }
+    .card { background: #fff; border: 1px solid #e3e9f2; border-radius: 16px; box-shadow: 0 12px 32px rgba(24, 48, 88, .08); padding: 28px; margin-bottom: 20px; }
+    h1 { margin: 0 0 8px; font-size: 28px; }
+    h2 { margin: 0 0 16px; font-size: 19px; }
+    .muted { color: #66738a; font-size: 14px; line-height: 1.7; }
+    .checks { display: grid; gap: 8px; }
+    .check { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border-radius: 10px; background: #f8fafc; }
+    .badge { font-size: 12px; padding: 3px 9px; border-radius: 999px; font-weight: 600; }
+    .badge.ok { color: #0b7a4b; background: #e3f8ed; }
+    .badge.bad { color: #b42318; background: #fee9e7; }
+    .actions { display: flex; align-items: center; gap: 12px; margin-top: 22px; }
+    button { border: 0; border-radius: 10px; padding: 12px 20px; font: inherit; font-weight: 600; cursor: pointer; }
+    button.primary { color: #fff; background: #2563eb; }
+    button.primary:disabled { opacity: .6; cursor: not-allowed; }
+    .error { color: #b42318; font-size: 14px; }
+    .logs { margin: 12px 0 0; padding: 14px 16px; border-radius: 10px; background: #0f172a; color: #d9e6ff; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; line-height: 1.7; white-space: pre-wrap; }
+    .done { color: #0b7a4b; font-weight: 600; }
+    .link { display: inline-block; margin-top: 14px; color: #2563eb; font-weight: 600; }
+    @media (max-width: 680px) { .check { align-items: flex-start; flex-direction: column; } }
+  </style>
+</head>
+<body>
+  <div class="wrap" id="root"></div>
+  <script>
+  (function () {
+    'use strict';
+
+    var root = document.getElementById('root');
+
+    function el(tag, attrs, children) {
+      var node = document.createElement(tag);
+      var options = attrs || {};
+      Object.keys(options).forEach(function (key) {
+        if (key === 'class') node.className = options[key];
+        else if (key === 'text') node.textContent = options[key];
+        else if (key === 'type') node.type = options[key];
+        else if (key === 'id') node.id = options[key];
+        else if (key === 'href') node.href = options[key];
+        else if (key === 'disabled') node.disabled = !!options[key];
+        else node.setAttribute(key, options[key]);
+      });
+      (children || []).forEach(function (child) {
+        if (child === null || child === undefined) return;
+        node.appendChild(typeof child === 'string' ? document.createTextNode(child) : child);
+      });
+      return node;
+    }
+
+    function card(title, children) {
+      return el('section', { class: 'card' }, [el('h2', { text: title })].concat(children));
+    }
+
+    function request(path) {
+      return fetch(path, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: '{}',
+        credentials: 'same-origin'
+      }).then(function (response) {
+        return response.json().then(function (data) {
+          return { status: response.status, data: data || {} };
+        });
+      });
+    }
+
+    function renderChecks(host, checks) {
+      host.textContent = '';
+      checks.forEach(function (item) {
+        host.appendChild(el('div', { class: 'check' }, [
+          el('span', { text: item.name + '：' + (item.detail || '') }),
+          el('span', { class: 'badge ' + (item.ok ? 'ok' : 'bad'), text: item.ok ? '通过' : '失败' })
+        ]));
+      });
+    }
+
+    function render() {
+      root.appendChild(el('section', { class: 'card' }, [
+        el('h1', { text: '升级轻舟调研' }),
+        el('p', { class: 'muted', text: '请先在服务器完成代码文件更新，再执行本向导。升级只会执行数据库迁移，不会修改 runtime/settings.php、不会创建管理员、也不会改写安装锁。' })
+      ]));
+
+      var checkList = el('div', { class: 'checks' }, [el('div', { class: 'muted', text: '正在检查升级环境…' })]);
+      root.appendChild(card('1. 升级环境检查', [checkList]));
+
+      var errorNode = el('div', { class: 'error' });
+      var logs = el('pre', { class: 'logs' });
+      logs.style.display = 'none';
+      var button = el('button', { class: 'primary', type: 'button', text: '开始升级' });
+      button.addEventListener('click', function () { runUpgrade(button, errorNode, logs); });
+      root.appendChild(card('2. 执行数据库迁移', [
+        el('p', { class: 'muted', text: '升级过程会锁定迁移任务，避免重复执行。迁移已完成的版本会自动跳过。' }),
+        el('div', { class: 'actions' }, [button, errorNode]),
+        logs
+      ]));
+
+      request('/upgrade/check').then(function (result) {
+        if (result.status === 401 || result.status === 403) {
+          window.location.replace('/admin');
+          return;
+        }
+        if (!result.data.ok) {
+          checkList.textContent = '';
+          checkList.appendChild(el('div', { class: 'muted', text: result.data.message || '环境检查失败。' }));
+          button.disabled = true;
+          return;
+        }
+        renderChecks(checkList, result.data.checks || []);
+      }).catch(function () {
+        checkList.textContent = '';
+        checkList.appendChild(el('div', { class: 'muted', text: '环境检查失败，请刷新页面重试。' }));
+      });
+    }
+
+    function appendLog(host, title, text) {
+      if (!text) return;
+      host.appendChild(document.createTextNode('\n[' + title + ']\n' + text + '\n'));
+    }
+
+    function runUpgrade(button, errorNode, logs) {
+      errorNode.textContent = '';
+      logs.textContent = '';
+      logs.style.display = 'block';
+      button.disabled = true;
+      button.textContent = '升级中…';
+
+      request('/upgrade/run').then(function (result) {
+        var data = result.data || {};
+        (data.logs || []).forEach(function (line) {
+          logs.appendChild(document.createTextNode('- ' + line + '\n'));
+        });
+        appendLog(logs, '迁移输出', data.migration_output);
+        appendLog(logs, '迁移状态', data.status_output);
+
+        if (result.status === 401 || result.status === 403) {
+          window.location.replace('/admin');
+          return;
+        }
+        if (!result.data.ok) {
+          errorNode.textContent = data.message || '升级失败，请查看日志。';
+          button.disabled = false;
+          button.textContent = '重新尝试';
+          return;
+        }
+        logs.appendChild(el('div', { class: 'done', text: '升级完成。' }));
+        logs.appendChild(el('a', { class: 'link', href: '/admin', text: '返回管理端' }));
+      }).catch(function () {
+        errorNode.textContent = '升级失败：网络或服务异常。';
+        button.disabled = false;
+        button.textContent = '重新尝试';
+      });
+    }
+
+    render();
+  }());
+  </script>
+</body>
+</html>
