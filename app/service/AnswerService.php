@@ -20,6 +20,21 @@ final class AnswerService
 
         $surveyId = (int) $survey['id'];
         $snapshot = self::snapshot($surveyId, (int) ($survey['current_version_id'] ?? 0));
+        $theme = PlatformSettingsService::answerTheme();
+        foreach (SurveyService::surveyTheme($surveyId) as $key => $value) {
+            if ($value !== '' && $value !== null && $value !== 0) {
+                $theme[$key] = $value;
+            }
+        }
+        $logoId = (int) ($theme['logo_attachment_id'] ?? 0);
+        if ($logoId > 0) {
+            try {
+                $signed = AttachmentService::signedUrlForAttachment($logoId);
+                $theme['logo_url'] = (string) ($signed['url'] ?? '');
+            } catch (Throwable $exception) {
+                $theme['logo_url'] = '';
+            }
+        }
 
         return [
             'survey_id' => $surveyId,
@@ -29,7 +44,7 @@ final class AnswerService
             'version_id' => (int) ($survey['current_version_id'] ?? 0),
             'version_no' => $snapshot['version_no'] ?? null,
             'settings' => self::sanitizeSettings($snapshot['settings'] ?? [], $surveyId),
-            'answer_theme' => PlatformSettingsService::answerTheme(),
+            'answer_theme' => $theme,
             'requires_password' => (string) (self::settings($surveyId)['access_password'] ?? '') !== '',
             'question_count' => count(AnswerValidator::questionMap($snapshot)),
         ];

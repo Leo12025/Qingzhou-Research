@@ -121,6 +121,9 @@ final class TrustChainService
     ): array {
         self::survey($teamId, $surveyId);
         $anchorType = trim((string) ($payload['anchor_type'] ?? ''));
+        if ($anchorType === '') {
+            $anchorType = (string) PlatformSettingsService::aiConfig($teamId)['trust_method'];
+        }
         if (!in_array($anchorType, ['object_storage', 'email', 'worm', 'chain'], true)) {
             throw ApiException::validation('存证类型无效', [
                 'anchor_type' => ['可选值：object_storage/email/worm/chain'],

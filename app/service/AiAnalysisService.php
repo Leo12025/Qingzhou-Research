@@ -41,6 +41,24 @@ final class AiAnalysisService
         return $db->order('id', 'desc')->limit(100)->select()->toArray();
     }
 
+    private static function effectiveAiConfig(int $teamId): array
+    {
+        $config = PlatformSettingsService::aiConfig($teamId);
+        if (empty($config['enabled'])) {
+            throw ApiException::of('AI_DISABLED', '当前团队未启用 AI 分析', 403);
+        }
+        if ((string) $config['provider'] === 'external') {
+            if (empty($config['allow_external'])) {
+                throw ApiException::of('AI_DISABLED', '平台未允许使用外部 AI 服务', 403);
+            }
+            if (trim((string) $config['base_url']) === '' || trim((string) $config['api_key']) === '') {
+                throw ApiException::of('AI_DISABLED', '外部 AI 服务尚未配置完整', 403);
+            }
+        }
+
+        return $config;
+    }
+
     public static function createTask(int $userId, int $teamId, array $payload): array
     {
         $surveyId = (int) ($payload['survey_id'] ?? 0);
@@ -69,6 +87,18 @@ final class AiAnalysisService
             return is_array($existing) ? $existing : $existing->toArray();
         }
 
+        $config = self::effectiveAiConfig($teamId);
+        $quota = max(0, (int) $config['quota_per_day']);
+        if ($quota > 0) {
+            $used = Db::table('ai_tasks')
+                ->where('team_id', $teamId)
+                ->where('created_at', '>=', date('Y-m-d 00:00:00'))
+                ->count();
+            if ($used >= $quota) {
+                throw ApiException::of('AI_QUOTA_EXCEEDED', '今日 AI 分析配额已用完', 429);
+            }
+        }
+
         $stats = SurveyStatsService::stats($surveyId, $userId, $teamId, ['status' => 'valid']);
         $overview = $stats['overview'] ?? [];
         $input = [
@@ -84,13 +114,24 @@ final class AiAnalysisService
             ],
             'trend' => array_slice($stats['trend'] ?? [], -14),
             'question_count' => count($stats['questions'] ?? []),
+            'ai' => [
+                'provider' => (string) $config['provider'],
+                'model' => (string) $config['model'],
+                'timeout_ms' => (int) $config['timeout_ms'],
+                'quota_per_day' => (int) $config['quota_per_day'],
+                'allow_external' => (bool) $config['allow_external'],
+            ],
         ];
 
         $id = (int) Db::table('ai_tasks')->insertGetId([
             'team_id' => $teamId,
             'survey_id' => $surveyId,
             'user_id' => $userId,
-            'provider_id' => null,
+            'provider_id' => mb_substr(
+                (string) $config['provider'] . ':' . ((string) $config['model'] !== '' ? (string) $config['model'] : 'local-rules'),
+                0,
+                64
+            ),
             'template_id' => null,
             'type' => $type,
             'input_json' => self::encode($input),
@@ -127,10 +168,14 @@ final class AiAnalysisService
         if (!is_array($input)) {
             throw ApiException::surveyStateConflict('分析任务输入无效');
         }
+        $config = self::effectiveAiConfig($teamId);
         $started = microtime(true);
-        $output = self::analyze((string) $task['type'], $input, $teamId);
+        $output = self::analyze((string) $task['type'], $input, $teamId, $config);
         $finishedAt = date('Y-m-d H:i:s');
         $latency = (int) round((microtime(true) - $started) * 1000);
+        if ($latency > (int) $config['timeout_ms']) {
+            throw ApiException::of('AI_TIMEOUT', 'AI 分析超过配置的超时时间', 504);
+        }
 
         Db::startTrans();
         try {
@@ -273,8 +318,9 @@ final class AiAnalysisService
         ];
     }
 
-    private static function analyze(string $type, array $input, int $teamId): array
+    private static function analyze(string $type, array $input, int $teamId, ?array $config = null): array
     {
+        $config = $config ?? PlatformSettingsService::aiConfig($teamId);
         $survey = $input['survey'] ?? [];
         $overview = $input['overview'] ?? [];
         $responses = (int) ($overview['response_count'] ?? 0);
@@ -326,11 +372,24 @@ final class AiAnalysisService
             'trend' => '回收趋势分析',
             'segments' => '用户洞察分析',
         ];
+        $provider = (string) $config['provider'];
+        $model = trim((string) $config['model']);
+        $summary = $provider === 'external' && $model !== ''
+            ? '基于问卷统计、团队事件与外部 AI 配置（' . $model . '）生成的本地规则分析结果。'
+            : '基于问卷统计与团队事件数据的本地规则分析结果。';
 
         return [
             'title' => ($titles[$type] ?? '智能分析') . ' · ' . (string) ($survey['title'] ?? '问卷'),
             'type' => $type,
-            'summary' => '基于问卷统计与团队事件数据的本地规则分析结果。',
+            'summary' => $summary,
+            'config' => [
+                'provider' => $provider,
+                'model' => $model,
+                'timeout_ms' => (int) $config['timeout_ms'],
+                'quota_per_day' => (int) $config['quota_per_day'],
+                'allow_external' => (bool) $config['allow_external'],
+                'trust_method' => (string) $config['trust_method'],
+            ],
             'highlights' => $highlights,
             'recommendations' => $recommendations,
             'metrics' => [

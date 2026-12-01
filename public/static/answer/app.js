@@ -564,13 +564,21 @@
   function applyAnswerTheme(theme) {
     var source = theme && typeof theme === 'object' ? theme : {};
     var root = document.documentElement;
+    var isHex = function (value) { return /^#[0-9A-Fa-f]{6}$/.test(String(value || '')); };
+    var accent = isHex(source.color) ? source.color : '#2563eb';
+    var textColor = isHex(source.text_color) ? source.text_color : (isHex(source.color) ? source.color : '#15233b');
     var values = {
-      '--answer-bg': /^#[0-9A-Fa-f]{6}$/.test(String(source.background_color || '')) ? source.background_color : '#f5f7fb',
+      '--answer-bg': isHex(source.background_color) ? source.background_color : '#f5f7fb',
       '--answer-font': /^[\p{L}\p{N} ,'"\-\.]+$/u.test(String(source.font_family || '')) ? source.font_family : 'system-ui, sans-serif',
       '--answer-size': /^\d{1,3}(px|rem|em)$/.test(String(source.font_size || '')) ? source.font_size : '16px',
-      '--answer-color': /^#[0-9A-Fa-f]{6}$/.test(String(source.color || '')) ? source.color : '#15233b',
+      '--answer-color': textColor,
       '--answer-spacing': /^-?\d{1,3}(px|rem|em)?$/.test(String(source.letter_spacing || '')) ? source.letter_spacing : '0',
-      '--answer-align': ['left', 'center', 'right', 'justify'].indexOf(String(source.text_align || '')) !== -1 ? source.text_align : 'left'
+      '--answer-align': ['left', 'center', 'right', 'justify'].indexOf(String(source.text_align || '')) !== -1 ? source.text_align : 'left',
+      '--brand': accent,
+      '--brand-dark': accent,
+      '--answer-header-bg': isHex(source.header_background)
+        ? 'linear-gradient(135deg, ' + source.header_background + ', ' + source.header_background + ')'
+        : 'linear-gradient(135deg, #1d4ed8, #2563eb 58%, #4f7cff)'
     };
     Object.keys(values).forEach(function (key) { root.style.setProperty(key, values[key]); });
   }
@@ -986,8 +994,16 @@
 
   function renderHeader() {
     var link = state.link || {};
+    var theme = state.answerTheme || {};
+    var brand = el('div', { class: 'hero-brand' });
+    if (toText(theme.logo_url)) {
+      brand.appendChild(el('img', { class: 'hero-logo', src: toText(theme.logo_url), alt: '问卷 Logo' }));
+    } else {
+      brand.appendChild(el('span', { class: 'hero-brand-mark', text: '舟' }));
+    }
+    brand.appendChild(el('span', { text: toText(theme.header_text) || '轻舟调研' }));
     var header = el('div', { class: 'hero-card' },
-      el('div', { class: 'hero-brand' }, el('span', { class: 'hero-brand-mark', text: '舟' }), el('span', { text: '轻舟调研' })),
+      brand,
       el('h1', { text: toText(link.title) || '在线问卷' }),
       renderSafeRich(el('p', { class: 'hero-desc' }), toText(link.description), '感谢您的参与，请按真实情况填写。'),
       el('div', { class: 'hero-meta' },

@@ -70,6 +70,7 @@
     wecomTab: 'config',
     wecomNavButton: null,
     gradingNavButton: null,
+    insightsNavButton: null,
     insightsTab: 'chain',
     responsePages: {},
     responseFilters: {}
@@ -993,6 +994,7 @@
     var visible = isAdvancedTeam(state.team);
     if (state.wecomNavButton) state.wecomNavButton.style.display = visible ? '' : 'none';
     if (state.gradingNavButton) state.gradingNavButton.style.display = visible ? '' : 'none';
+    if (state.insightsNavButton) state.insightsNavButton.style.display = visible ? '' : 'none';
   }
 
   function ensureBootstrap() {
@@ -1029,12 +1031,13 @@
   function normalizeQuestionTypes(data) {
     var list = Array.isArray(data) ? data : (data && Array.isArray(data.items) ? data.items : []);
     var normalized = list.map(function (item) {
-      if (typeof item === 'string') return { type: item, name: item, priority: '', answer: true };
+      if (typeof item === 'string') return { type: item, name: item, priority: '', answer: true, requires_advanced: false };
       return {
         type: toText(item.type || item.code),
         name: toText(item.name || item.title || item.type),
         priority: toText(item.priority),
-        answer: item.answer !== false
+        answer: item.answer !== false,
+        requires_advanced: item.requires_advanced === true
       };
     }).filter(function (item) { return item.type !== ''; });
     return normalized.length ? normalized : FALLBACK_QUESTION_TYPES.slice();
@@ -1079,12 +1082,13 @@
         var link = el('button', {
           type: 'button',
           class: 'side-link' + (route.key === item.key ? ' is-active' : ''),
-          style: { display: (item.key === 'tenant' && !showTenantNav) || ((item.key === 'wecom' || item.key === 'grading') && !showAdvancedNav) ? 'none' : '' },
+          style: { display: (item.key === 'tenant' && !showTenantNav) || ((item.key === 'wecom' || item.key === 'grading' || item.key === 'insights') && !showAdvancedNav) ? 'none' : '' },
           onclick: function () { navigate(item.hash); }
         }, el('span', { class: 'dot' }), el('span', { text: item.label }));
         if (item.key === 'tenant') state.tenantNavButton = link;
         if (item.key === 'wecom') state.wecomNavButton = link;
         if (item.key === 'grading') state.gradingNavButton = link;
+        if (item.key === 'insights') state.insightsNavButton = link;
         nav.appendChild(link);
       });
       sidebar.appendChild(nav);
@@ -1153,6 +1157,13 @@
     ensureBootstrap().then(function () {
       if (serial !== state.routeSerial) return;
       clear(content);
+      if (route.key === 'insights' && !isAdvancedTeam(state.team)) {
+        content.appendChild(el('div', { class: 'empty' },
+          el('strong', { text: '无权访问' }),
+          el('p', { text: '可信链与 AI 分析属于高级团队功能，请联系平台管理员开通高级团队。' })
+        ));
+        return;
+      }
       if (route.key === 'overview') renderOverview(content, serial);
       else if (route.key === 'board') renderBoard(content, serial);
       else if (route.key === 'surveys') renderSurveys(content, serial);
@@ -1954,6 +1965,7 @@
       survey: survey,
       draft: draft,
       revision: revision,
+      page: 'questions',
       dirty: false,
       saving: false,
       saveTimer: null,
@@ -2017,20 +2029,59 @@
     top.appendChild(approval);
     if (canPublish) top.appendChild(publish);
 
+    var tabs = el('div', { class: 'editor-tabs' });
+    var tabButtons = {};
+    [['questions', '题目'], ['settings', '问卷设置'], ['style', '样式设置']].forEach(function (pair) {
+      var button = el('button', { class: 'editor-tab', type: 'button', text: pair[1] });
+      button.addEventListener('click', function () { setEditorPage(pair[0]); });
+      tabs.appendChild(button);
+      tabButtons[pair[0]] = button;
+    });
+
     var left = el('div', { class: 'editor-panel editor-panel--left' });
     var canvas = el('div', { class: 'canvas' });
     var right = el('div', { class: 'editor-panel editor-panel--right' });
     var grid = el('div', { class: 'editor-grid' }, left, canvas, right);
+    var settingsPage = el('div', { class: 'editor-settings-page' });
+    var stylePage = el('div', { class: 'editor-settings-page' });
+    var pages = el('div', { class: 'editor-pages' }, grid, settingsPage, stylePage);
     root.appendChild(top);
-    root.appendChild(grid);
+    root.appendChild(tabs);
+    root.appendChild(pages);
     content.appendChild(root);
 
-    editor.panels = { status: statusNode, left: left, canvas: canvas, right: right, title: titleInput };
+    editor.panels = {
+      status: statusNode, left: left, canvas: canvas, right: right, title: titleInput,
+      tabs: tabs, pages: pages, settingsPage: settingsPage, stylePage: stylePage, tabButtons: tabButtons
+    };
     renderTypePanel();
     renderCanvas();
     renderProperties();
+    setEditorPage('questions');
 
     function noop() {}
+
+    function setEditorPage(page) {
+      editor.page = page;
+      Object.keys(tabButtons).forEach(function (key) {
+        tabButtons[key].className = 'editor-tab' + (key === page ? ' is-active' : '');
+      });
+      grid.className = 'editor-grid' + (page === 'questions' ? '' : ' is-hidden');
+      settingsPage.className = 'editor-settings-page' + (page === 'settings' ? '' : ' is-hidden');
+      stylePage.className = 'editor-settings-page' + (page === 'style' ? '' : ' is-hidden');
+      if (page === 'settings') renderSettingsPage();
+      if (page === 'style') renderStylePage();
+    }
+
+    function renderSettingsPage() {
+      clear(settingsPage);
+      renderSurveyProperties(settingsPage);
+    }
+
+    function renderStylePage() {
+      clear(stylePage);
+      renderStyleProperties(stylePage);
+    }
 
     function markDirty() {
       editor.dirty = true;
@@ -2258,6 +2309,9 @@
         var button = el('button', { class: 'type-item', type: 'button', draggable: true, title: '点击添加，或拖入分组' },
           el('span', { text: type.name })
         );
+        if (type.requires_advanced) {
+          button.appendChild(el('span', { class: 'badge badge--advanced', text: '高级' }));
+        }
         button.addEventListener('click', function () { addQuestion(type); });
         button.addEventListener('dragstart', function (event) {
           setDragPayload(event, { kind: 'type', typeIndex: index }, button);
@@ -2433,6 +2487,8 @@
     }
 
     function renderProperties() {
+      if (editor.page === 'settings') { renderSettingsPage(); return; }
+      if (editor.page === 'style') { renderStylePage(); return; }
       clear(right);
       var question = findQuestion(editor.selectedCode);
       if (!question) {
@@ -2554,9 +2610,10 @@
       return wrapper;
     }
 
-    function renderSurveyProperties() {
-      right.appendChild(el('h3', { class: 'panel-heading', text: '问卷设置' }));
-      right.appendChild(el('p', { class: 'panel-note', text: '未选中题目时显示问卷级设置' }));
+    function renderSurveyProperties(target) {
+      var host = target || right;
+      host.appendChild(el('h3', { class: 'panel-heading', text: '问卷设置' }));
+      host.appendChild(el('p', { class: 'panel-note', text: '集中配置访问方式、提交限制与成功页文案' }));
       var form = el('div', { class: 'property-form' });
 
       function setSetting(key, value, target) {
@@ -2688,15 +2745,6 @@
       form.appendChild(el('div', { class: 'field' }, el('label', { text: '成功页文案' }), successField));
       appendText('提交后跳转地址', 'redirect_url', 'url', 'https://example.com');
 
-      var theme = editor.draft.settings.theme && typeof editor.draft.settings.theme === 'object' ? editor.draft.settings.theme : {};
-      var color = el('input', { class: 'input', type: 'color', value: toText(theme.color) || '#2563eb' });
-      color.addEventListener('input', function () {
-        var nextTheme = editor.draft.settings.theme && typeof editor.draft.settings.theme === 'object' ? editor.draft.settings.theme : {};
-        nextTheme.color = color.value;
-        setSetting('theme', nextTheme);
-      });
-      form.appendChild(el('div', { class: 'field' }, el('label', { text: '主题颜色' }), color));
-
       if (editor.draft.type === 'exam' && !isAdvancedTeam(state.team)) {
         form.appendChild(el('div', { class: 'form-error', text: '考试模式属于高级功能，当前团队未开通，无法保存或发布考试。' }));
       }
@@ -2755,7 +2803,101 @@
         form.appendChild(el('div', { class: 'field' }, importButton, el('span', { text: ' ' }), ruleButton));
       }
 
-      right.appendChild(form);
+      host.appendChild(form);
+    }
+
+    function renderStyleProperties(target) {
+      var host = target || right;
+      clear(host);
+      host.appendChild(el('h3', { class: 'panel-heading', text: '样式设置' }));
+      host.appendChild(el('p', { class: 'panel-note', text: '留空继承租户中心默认值；当前问卷独立样式保存后即时生效，无需重新发布。' }));
+      var form = el('div', { class: 'property-form' });
+      var theme = editor.draft.settings.theme && typeof editor.draft.settings.theme === 'object' ? editor.draft.settings.theme : {};
+      editor.draft.settings.theme = theme;
+
+      function setTheme(key, value) {
+        theme[key] = value;
+        markDirty();
+      }
+      function appendText(label, key, placeholder) {
+        var input = el('input', { class: 'input', type: 'text', value: toText(theme[key]), placeholder: placeholder || '' });
+        input.addEventListener('input', function () { setTheme(key, input.value.trim()); });
+        form.appendChild(el('div', { class: 'field' }, el('label', { text: label }), input));
+      }
+      function appendColor(label, key, fallback) {
+        var input = el('input', { class: 'input', type: 'color', value: toText(theme[key]) || fallback });
+        input.addEventListener('input', function () { setTheme(key, input.value); });
+        form.appendChild(el('div', { class: 'field' }, el('label', { text: label }), input));
+      }
+
+      appendText('问卷头文字', 'header_text', '留空显示“轻舟调研”');
+      appendColor('主题颜色', 'color', '#2563eb');
+      appendColor('页面背景', 'background_color', '#f5f7fb');
+      appendColor('问卷头背景', 'header_background', '#1d4ed8');
+      appendText('正文字体', 'font_family', '例如：system-ui, sans-serif');
+      appendText('正文字号', 'font_size', '例如：16px');
+      appendColor('正文颜色', 'text_color', '#1f2937');
+      appendText('字间距', 'letter_spacing', '例如：0 或 1px');
+
+      var align = el('select', { class: 'select' });
+      [['', '继承默认'], ['left', '左对齐'], ['center', '居中'], ['right', '右对齐'], ['justify', '两端对齐']].forEach(function (pair) {
+        var option = el('option', { value: pair[0], text: pair[1] });
+        if (toText(theme.text_align) === pair[0]) option.selected = true;
+        align.appendChild(option);
+      });
+      align.addEventListener('change', function () { setTheme('text_align', align.value); });
+      form.appendChild(el('div', { class: 'field' }, el('label', { text: '对齐方式' }), align));
+
+      form.appendChild(el('h4', { class: 'panel-heading exam-section-title', text: '高级样式' }));
+      if (isAdvancedTeam(state.team)) {
+        var logoId = number(theme.logo_attachment_id, 0);
+        var logoBox = el('div', { class: 'logo-preview' });
+        if (logoId > 0) {
+          var logoImage = el('img', { class: 'logo-preview-image', alt: '问卷 Logo' });
+          logoBox.appendChild(logoImage);
+          api('/api/v1/attachments/' + logoId + '/signed-url').then(function (result) {
+            logoImage.src = result && result.url ? result.url : '';
+          }).catch(noop);
+        } else {
+          logoBox.appendChild(el('span', { class: 'muted', text: '尚未上传 Logo' }));
+        }
+        form.appendChild(el('div', { class: 'field' }, el('label', { text: '问卷 Logo' }), logoBox));
+        var logoActions = el('div', { class: 'field-actions' });
+        var uploadLogo = el('button', { class: 'button button--small', type: 'button', text: '上传 Logo' });
+        uploadLogo.addEventListener('click', function () {
+          openImageUpload({
+            ownerType: 'survey',
+            ownerId: editor.id,
+            serial: serial,
+            onInsert: function (image) {
+              setTheme('logo_attachment_id', number(image && image.getAttribute('data-attachment-id'), 0));
+              renderStylePage();
+            }
+          });
+        });
+        logoActions.appendChild(uploadLogo);
+        var removeLogo = el('button', { class: 'button button--small button--danger', type: 'button', text: '移除 Logo' });
+        removeLogo.disabled = logoId === 0;
+        removeLogo.addEventListener('click', function () {
+          setTheme('logo_attachment_id', 0);
+          renderStylePage();
+        });
+        logoActions.appendChild(removeLogo);
+        form.appendChild(logoActions);
+      } else {
+        form.appendChild(el('p', { class: 'field-hint', text: '上传自定义 Logo 属于高级功能，请联系平台管理员开通高级团队。' }));
+      }
+
+      var reset = el('button', { class: 'button button--ghost', type: 'button', text: '恢复统一样式' });
+      reset.addEventListener('click', function () {
+        confirmModal('恢复统一样式', '将清除当前问卷的独立样式，确定继续吗？', function () {
+          editor.draft.settings.theme = {};
+          markDirty();
+          renderStylePage();
+        }, true);
+      });
+      form.appendChild(el('div', { class: 'field-actions' }, reset));
+      host.appendChild(form);
     }
 
     function renderSettingsFields(question) {
@@ -5292,6 +5434,10 @@
         [['object_storage', '对象存储'], ['email', '邮件存证'], ['worm', 'WORM 归档'], ['chain', '链上存证']].forEach(function (pair) {
           anchorType.appendChild(el('option', { value: pair[0], text: pair[1] }));
         });
+        api('/api/v1/team-center/settings').then(function (settings) {
+          var method = settings && settings.ai_config ? settings.ai_config.trust_method : '';
+          if (method) anchorType.value = method;
+        }).catch(function () { /* 使用服务端默认值 */ });
         var anchorRef = el('input', { class: 'input', placeholder: '版本 ID / 邮件 ID / 交易哈希' });
         var anchorButton = el('button', { class: 'button button--primary', type: 'button', text: '提交存证' });
         anchorButton.addEventListener('click', function () {
@@ -5537,6 +5683,87 @@
     });
   }
 
+  var AI_PROVIDER_LABELS = { local: '本地规则引擎', external: '外部 AI 服务' };
+  var TRUST_METHOD_LABELS = {
+    object_storage: '对象存储', email: '邮件存证', worm: 'WORM 归档', chain: '链上存证'
+  };
+
+  function renderAiConfigCard(config, options) {
+    var opts = options || {};
+    var cfg = config && typeof config === 'object' ? config : {};
+    var card = el('section', { class: 'card' });
+    var body = el('div', { class: 'card-body' });
+
+    var enabled = el('input', { class: 'input', type: 'checkbox' });
+    enabled.checked = cfg.enabled !== false;
+    var provider = el('select', { class: 'select' });
+    Object.keys(AI_PROVIDER_LABELS).forEach(function (key) {
+      var option = el('option', { value: key, text: AI_PROVIDER_LABELS[key] });
+      if ((cfg.provider || 'local') === key) option.selected = true;
+      provider.appendChild(option);
+    });
+    var model = el('input', { class: 'input', type: 'text', value: cfg.model || '', placeholder: '例如：gpt-4o-mini（可选）' });
+    var baseUrl = el('input', { class: 'input', type: 'text', value: cfg.base_url || '', placeholder: 'https://api.example.com/v1' });
+    var apiKey = el('input', { class: 'input', type: 'password', placeholder: cfg.api_key_set ? '已配置，留空表示不修改' : 'API Key' });
+    var clearKey = el('input', { class: 'input', type: 'checkbox' });
+    clearKey.disabled = cfg.api_key_set !== true;
+    var timeout = el('input', { class: 'input', type: 'number', value: cfg.timeout_ms || 30000 });
+    var quota = el('input', { class: 'input', type: 'number', value: cfg.quota_per_day || 0 });
+    var allowExternal = el('input', { class: 'input', type: 'checkbox' });
+    allowExternal.checked = cfg.allow_external === true || cfg.allow_external === 1;
+    var trustMethod = el('select', { class: 'select' });
+    Object.keys(TRUST_METHOD_LABELS).forEach(function (key) {
+      var option = el('option', { value: key, text: TRUST_METHOD_LABELS[key] });
+      if ((cfg.trust_method || 'object_storage') === key) option.selected = true;
+      trustMethod.appendChild(option);
+    });
+
+    body.appendChild(el('p', {
+      class: 'field-hint',
+      text: opts.isTeam
+        ? '团队配置仅对高级团队生效；API 密钥加密存储，不会回显。'
+        : '平台配置作为团队默认值；团队可单独覆盖。API 密钥加密存储，不会回显。'
+    }));
+    body.appendChild(el('div', { class: 'form-grid' },
+      el('label', { class: 'field' }, enabled, el('span', { text: '启用 AI 分析' })),
+      el('div', { class: 'field' }, el('label', { text: 'AI 供应商' }), provider),
+      el('div', { class: 'field' }, el('label', { text: '模型' }), model),
+      el('div', { class: 'field' }, el('label', { text: '接口地址' }), baseUrl),
+      el('div', { class: 'field' }, el('label', { text: 'API 密钥' }), apiKey),
+      el('label', { class: 'field' }, clearKey, el('span', { text: '清除已配置密钥' })),
+      el('div', { class: 'field' }, el('label', { text: '超时（毫秒）' }), timeout),
+      el('div', { class: 'field' }, el('label', { text: '每日任务配额（0 表示不限）' }), quota),
+      el('label', { class: 'field' }, allowExternal, el('span', { text: '允许使用外部 AI 服务' })),
+      el('div', { class: 'field' }, el('label', { text: '可信链默认存证方式' }), trustMethod)
+    ));
+    body.appendChild(el('button', {
+      class: 'button button--primary',
+      type: 'button',
+      text: '保存 AI 配置',
+      onclick: function () {
+        var values = {
+          enabled: enabled.checked,
+          provider: provider.value,
+          model: model.value.trim(),
+          base_url: baseUrl.value.trim(),
+          timeout_ms: number(timeout.value, 30000),
+          quota_per_day: number(quota.value, 0),
+          allow_external: allowExternal.checked,
+          trust_method: trustMethod.value
+        };
+        if (apiKey.value.trim() !== '') values.api_key = apiKey.value.trim();
+        if (clearKey.checked) values.clear_api_key = true;
+        return api(opts.endpoint, { method: 'PUT', body: { ai_config: values } }).then(function () {
+          toast('AI 配置已保存', 'success');
+          if (typeof opts.onSaved === 'function') opts.onSaved();
+        });
+      }
+    }));
+    card.appendChild(el('div', { class: 'card-head' }, el('h3', { text: 'AI 与可信链配置' })));
+    card.appendChild(body);
+    return card;
+  }
+
   function renderTenant(content, serial) {
     if (!state.user || state.user.is_platform_admin !== true) {
       content.appendChild(el('div', { class: 'empty' },
@@ -5559,6 +5786,7 @@
       clear(tabsHost);
       [
         { key: 'settings', label: '平台设置' },
+        { key: 'ai', label: 'AI 配置' },
         { key: 'users', label: '用户管理' },
         { key: 'teams', label: '团队管理' },
         { key: 'advanced', label: '高级功能' },
@@ -5585,6 +5813,10 @@
         platformUsers = Array.isArray(payload.users) ? payload.users : [];
         platformMembers = Array.isArray(payload.members) ? payload.members : [];
         if (activeTab === 'settings') host.appendChild(renderSettings(payload.settings || {}));
+        else if (activeTab === 'ai') host.appendChild(renderAiConfigCard((payload.settings || {}).ai_config || {}, {
+          endpoint: '/api/v1/tenant/settings',
+          onSaved: load
+        }));
         else if (activeTab === 'users') host.appendChild(renderUsers(Array.isArray(payload.users) ? payload.users : [], load));
         else if (activeTab === 'teams') host.appendChild(renderTeams(Array.isArray(payload.teams) ? payload.teams : [], load));
         else if (activeTab === 'advanced') host.appendChild(renderAdvanced(Array.isArray(payload.teams) ? payload.teams : [], load));
@@ -6158,12 +6390,14 @@
 
     function renderTabs() {
       clear(tabsHost);
-      [
+      var tabs = [
         { key: 'profile', label: '团队资料' },
         { key: 'users', label: '本团队用户' },
-        { key: 'members', label: '团队成员' },
-        { key: 'tokens', label: '注册令牌' }
-      ].forEach(function (item) {
+        { key: 'members', label: '团队成员' }
+      ];
+      if (isAdvancedTeam(state.team)) tabs.push({ key: 'ai', label: 'AI 配置' });
+      tabs.push({ key: 'tokens', label: '注册令牌' });
+      tabs.forEach(function (item) {
         tabsHost.appendChild(el('button', {
           class: 'button button--small' + (activeTab === item.key ? ' button--primary' : ''),
           type: 'button',
@@ -6187,6 +6421,20 @@
           host.appendChild(renderUsers(Array.isArray(payload.users) ? payload.users : [], load));
         } else if (activeTab === 'members') {
           host.appendChild(renderMembers(Array.isArray(payload.members) ? payload.members : [], load));
+        } else if (activeTab === 'ai') {
+          api('/api/v1/team-center/settings').then(function (settings) {
+            if (serial !== state.routeSerial) return;
+            clear(host);
+            host.appendChild(renderAiConfigCard((settings || {}).ai_config || {}, {
+              endpoint: '/api/v1/team-center/settings',
+              isTeam: true,
+              onSaved: load
+            }));
+          }).catch(function (error) {
+            if (serial !== state.routeSerial) return;
+            clear(host);
+            host.appendChild(pageError(error, load));
+          });
         } else {
           api('/api/v1/team-center/registration-tokens').then(function (items) {
             if (serial !== state.routeSerial) return;

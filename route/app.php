@@ -72,6 +72,8 @@ Route::group('api/v1', function () {
     Route::put('tenant/members/:id', 'api.v1.Tenant/updateMember');
     Route::delete('tenant/members/:id', 'api.v1.Tenant/deleteMember');
     Route::get('tenant', 'api.v1.Tenant/index');
+    Route::get('team-center/settings', 'api.v1.TeamCenter/settings')->middleware(\app\middleware\AdvancedFeature::class);
+    Route::put('team-center/settings', 'api.v1.TeamCenter/saveSettings')->middleware(\app\middleware\AdvancedFeature::class);
     Route::get('team-center/users', 'api.v1.TeamCenter/users');
     Route::post('team-center/users', 'api.v1.TeamCenter/saveUser');
     Route::put('team-center/users/:id', 'api.v1.TeamCenter/saveUser');
@@ -106,15 +108,15 @@ Route::group('api/v1', function () {
         Route::get('messages', 'api.v1.Wecom/messages');
         Route::post('messages', 'api.v1.Wecom/queueMessage');
     })->middleware(\app\middleware\AdvancedFeature::class);
-    Route::get('trust/surveys/:id/chain', 'api.v1.Insight/chain');
-    Route::post('trust/surveys/:id/anchor', 'api.v1.Insight/anchor');
-    Route::get('ai/templates', 'api.v1.Insight/templates');
-    Route::post('ai/tasks/:id/run', 'api.v1.Insight/runTask');
-    Route::get('ai/tasks', 'api.v1.Insight/tasks');
-    Route::post('ai/tasks', 'api.v1.Insight/createTask');
-    Route::get('ai/reports', 'api.v1.Insight/reports');
-    Route::get('insights/overview', 'api.v1.Insight/insights');
-    Route::post('insights/events', 'api.v1.Insight/recordEvent');
+    Route::get('trust/surveys/:id/chain', 'api.v1.Insight/chain')->middleware(\app\middleware\AdvancedFeature::class);
+    Route::post('trust/surveys/:id/anchor', 'api.v1.Insight/anchor')->middleware(\app\middleware\AdvancedFeature::class);
+    Route::get('ai/templates', 'api.v1.Insight/templates')->middleware(\app\middleware\AdvancedFeature::class);
+    Route::post('ai/tasks/:id/run', 'api.v1.Insight/runTask')->middleware(\app\middleware\AdvancedFeature::class);
+    Route::get('ai/tasks', 'api.v1.Insight/tasks')->middleware(\app\middleware\AdvancedFeature::class);
+    Route::post('ai/tasks', 'api.v1.Insight/createTask')->middleware(\app\middleware\AdvancedFeature::class);
+    Route::get('ai/reports', 'api.v1.Insight/reports')->middleware(\app\middleware\AdvancedFeature::class);
+    Route::get('insights/overview', 'api.v1.Insight/insights')->middleware(\app\middleware\AdvancedFeature::class);
+    Route::post('insights/events', 'api.v1.Insight/recordEvent')->middleware(\app\middleware\AdvancedFeature::class);
     Route::get('question-types', 'api.v1.QuestionType/index');
 
     Route::post('uploads/sign', 'api.v1.Upload/sign');

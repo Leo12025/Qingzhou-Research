@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace app\controller\api\v1;
 
 use app\controller\ApiController;
+use app\service\PlatformSettingsService;
 use app\service\RegistrationTokenService;
 use app\service\TeamCenterService;
 use think\Response;
@@ -14,6 +15,20 @@ class TeamCenter extends ApiController
     public function index(): Response
     {
         return $this->success(TeamCenterService::overview($this->userId(), $this->teamId()));
+    }
+
+    public function settings(): Response
+    {
+        return $this->success(PlatformSettingsService::teamAll($this->teamId()));
+    }
+
+    public function saveSettings(): Response
+    {
+        return $this->success(PlatformSettingsService::teamSave(
+            $this->teamId(),
+            $this->userId(),
+            $this->request->param()
+        ));
     }
 
     public function updateTeam(): Response

@@ -159,8 +159,18 @@ final class DraftValidator
         if (!is_array($settings)) {
             $errors['settings'][] = 'settings 必须是数组';
             $settings = [];
-        } elseif (isset($settings['success_text'])) {
-            $settings['success_text'] = HtmlSanitizer::clean((string) $settings['success_text']);
+        } else {
+            if (isset($settings['success_text'])) {
+                $settings['success_text'] = HtmlSanitizer::clean((string) $settings['success_text']);
+            }
+            if (array_key_exists('theme', $settings)) {
+                if (!is_array($settings['theme'])) {
+                    $errors['settings'][] = 'settings.theme 必须是对象';
+                    $settings['theme'] = PlatformSettingsService::SURVEY_THEME_DEFAULTS;
+                } else {
+                    $settings['theme'] = PlatformSettingsService::normalizeSurveyTheme($settings['theme']);
+                }
+            }
         }
         if ($type === 'exam') {
             $rawExam = $settings['exam'] ?? [];

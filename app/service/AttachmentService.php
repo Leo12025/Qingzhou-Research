@@ -573,6 +573,16 @@ final class AttachmentService
         }
         $settings = is_array($draft['settings'] ?? null) ? $draft['settings'] : [];
         self::pushReferences($references, 'success_page', $surveyId, (string) ($settings['success_text'] ?? ''));
+        $theme = is_array($settings['theme'] ?? null) ? $settings['theme'] : [];
+        $logoId = (int) ($theme['logo_attachment_id'] ?? 0);
+        if ($logoId > 0) {
+            $references[] = [
+                'owner_type' => 'survey',
+                'owner_id' => $surveyId,
+                'attachment_ids' => [$logoId],
+                'position' => 0,
+            ];
+        }
 
         $validIds = array_fill_keys($teamAttachmentIds, true);
         $now = date('Y-m-d H:i:s');

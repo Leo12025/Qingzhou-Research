@@ -24,6 +24,7 @@ class QuestionType extends ApiController
                 'name' => (string) ($meta['name'] ?? ''),
                 'priority' => (string) ($meta['priority'] ?? ''),
                 'answer' => (bool) ($meta['answer'] ?? false),
+                'requires_advanced' => QuestionTypeRegistry::isExamType((string) $type),
             ];
         }
 

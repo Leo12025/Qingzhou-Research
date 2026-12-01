@@ -45,11 +45,37 @@ final class SurveyService
         }
     }
 
+    private static function assertSurveyThemeAllowed(array $draft, int $teamId): void
+    {
+        if (AdvancedService::isEnabled($teamId)) {
+            return;
+        }
+        $theme = is_array($draft['settings']['theme'] ?? null) ? $draft['settings']['theme'] : [];
+        if ((int) ($theme['logo_attachment_id'] ?? 0) > 0) {
+            throw ApiException::of('ADVANCED_DISABLED', '上传自定义 Logo 属于高级功能，请联系平台管理员开通', 403);
+        }
+    }
+
+    public static function surveyTheme(int $surveyId): array
+    {
+        $row = Db::table('survey_settings')->where('survey_id', $surveyId)->find();
+        if ($row === null) {
+            return PlatformSettingsService::SURVEY_THEME_DEFAULTS;
+        }
+        $row = is_array($row) ? $row : $row->toArray();
+        $theme = self::decode($row['theme_json'] ?? null);
+
+        return is_array($theme) && $theme !== []
+            ? array_merge(PlatformSettingsService::SURVEY_THEME_DEFAULTS, $theme)
+            : PlatformSettingsService::SURVEY_THEME_DEFAULTS;
+    }
+
     public static function create(array $payload, int $userId, int $teamId): array
     {
         $draft = DraftValidator::normalize($payload);
         self::assertExamFeature((string) $draft['type'], $teamId);
         self::assertExamQuestionsAllowed($draft, $teamId);
+        self::assertSurveyThemeAllowed($draft, $teamId);
         $surveyId = Db::table('surveys')->insertGetId([
             'team_id' => $teamId,
             'creator_id' => $userId,
@@ -154,6 +180,7 @@ final class SurveyService
         $draft = DraftValidator::normalize($rawDraft);
         self::assertExamFeature((string) $draft['type'], $teamId);
         self::assertExamQuestionsAllowed($draft, $teamId);
+        self::assertSurveyThemeAllowed($draft, $teamId);
         self::assertLogicValid($draft);
 
         $oldQuestionIds = Db::table('questions')->where('survey_id', $surveyId)->column('id');
@@ -198,6 +225,7 @@ final class SurveyService
         $draft = self::decode($survey['draft_json'] ?? null);
         self::assertExamFeature((string) ($survey['type'] ?? ($draft['type'] ?? '')), $teamId);
         self::assertExamQuestionsAllowed($draft, $teamId);
+        self::assertSurveyThemeAllowed($draft, $teamId);
         self::assertLogicValid($draft);
 
         return self::publishSnapshot($survey, $userId);

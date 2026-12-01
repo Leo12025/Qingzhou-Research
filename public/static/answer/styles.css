@@ -17,6 +17,7 @@
   --answer-color: #15233b;
   --answer-spacing: 0;
   --answer-align: left;
+  --answer-header-bg: linear-gradient(135deg, #1d4ed8, #2563eb 58%, #4f7cff);
 }
 
 * { box-sizing: border-box; }
@@ -50,11 +51,12 @@ a { color: var(--brand); }
   padding: 26px 20px 22px;
   border-radius: 20px 20px 0 0;
   color: #fff;
-  background: linear-gradient(135deg, #1d4ed8, #2563eb 58%, #4f7cff);
+  background: var(--answer-header-bg);
 }
 .hero-card::after { content: ""; position: absolute; width: 220px; height: 220px; top: -130px; right: -90px; border-radius: 50%; background: rgba(255,255,255,.1); }
 .hero-brand { display: flex; align-items: center; gap: 7px; margin-bottom: 20px; color: #dbe7ff; font-size: 12px; font-weight: 650; }
 .hero-brand-mark { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 7px; background: rgba(255,255,255,.18); color: #fff; font-size: 12px; }
+.hero-logo { max-width: 140px; max-height: 28px; object-fit: contain; }
 .hero-card h1 { position: relative; z-index: 1; margin: 0 0 10px; font-size: 24px; line-height: 1.35; word-break: break-word; }
 .hero-card p { position: relative; z-index: 1; margin: 0; color: #e4ecff; font-size: 13px; white-space: pre-wrap; word-break: break-word; }
 .hero-meta { position: relative; z-index: 1; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
