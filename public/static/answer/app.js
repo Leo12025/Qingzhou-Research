@@ -25,6 +25,7 @@
     sessionToken: '',
     questions: [],
     settings: {},
+    answerTheme: {},
     questionMap: {},
     answers: {},
     visibleMap: {},
@@ -473,6 +474,107 @@
     app.appendChild(host);
   }
 
+  function renderQueryHome(link) {
+    clear(app);
+    var card = el('div', { class: 'query-card' });
+    card.appendChild(el('h1', { class: 'query-title', text: toText(link.title) || '信息查询' }));
+    card.appendChild(el('p', { class: 'query-desc', text: toText(link.description) || '请输入关键字查询结果。' }));
+
+    var input = el('input', {
+      class: 'input query-input',
+      type: 'search',
+      placeholder: '请输入准考证号、姓名或关键字',
+      autocomplete: 'off'
+    });
+    var button = el('button', { class: 'button button--primary query-button', type: 'button', text: '查询' });
+    var results = el('div', { class: 'query-results' });
+    var searchBar = el('div', { class: 'query-search' });
+    searchBar.appendChild(input);
+    searchBar.appendChild(button);
+
+    button.addEventListener('click', function () {
+      var keyword = toText(input.value).trim();
+      if (!keyword) {
+        toast('请输入查询关键字', 'warning');
+        input.focus();
+        return;
+      }
+      clear(results);
+      results.appendChild(el('div', { class: 'query-loading', text: '正在查询…' }));
+      api('/api/s/links/' + encodeURIComponent(shareHash) + '/query', {
+        method: 'POST',
+        body: { keyword: keyword, ch: channelCode }
+      }).then(function (data) {
+        renderQueryResults(data, results);
+      }).catch(function (error) {
+        clear(results);
+        results.appendChild(el('div', { class: 'query-empty', text: errorMessage(error) }));
+      });
+    });
+    input.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter') button.click();
+    });
+
+    card.appendChild(searchBar);
+    card.appendChild(results);
+    app.appendChild(card);
+    input.focus();
+  }
+
+  function renderQueryResults(data, results) {
+    clear(results);
+    var payload = data || {};
+    var items = payload.items || [];
+    if (!items.length) {
+      results.appendChild(el('div', { class: 'query-empty', text: '未找到匹配结果，请检查关键字后重试。' }));
+      return;
+    }
+    results.appendChild(el('div', {
+      class: 'query-summary',
+      text: '共找到 ' + number(payload.total, items.length) + ' 条结果' + (payload.has_more ? '（仅显示前 50 条）' : '')
+    }));
+    items.forEach(function (item) {
+      var card = el('article', { class: 'query-result-card' });
+      if (item.title) card.appendChild(el('h2', { class: 'query-result-title', text: toText(item.title) }));
+      var grid = el('div', { class: 'query-grid' });
+      (item.cells || []).forEach(function (cell) {
+        var field = el('div', { class: 'query-field' });
+        field.appendChild(el('span', { class: 'query-label', text: toText(cell.label) }));
+        var value = cell.value;
+        if (cell.type === 'image' && value && value.url) {
+          var src = safeImageSrc(value.url);
+          if (src) {
+            var image = el('img', { class: 'query-image', alt: toText(cell.label) });
+            image.src = src;
+            image.addEventListener('click', function () { openLightbox(image); });
+            field.appendChild(image);
+          } else {
+            field.appendChild(el('span', { class: 'query-value', text: '图片不可用' }));
+          }
+        } else {
+          field.appendChild(el('span', { class: 'query-value', text: toText(value) }));
+        }
+        grid.appendChild(field);
+      });
+      card.appendChild(grid);
+      results.appendChild(card);
+    });
+  }
+
+  function applyAnswerTheme(theme) {
+    var source = theme && typeof theme === 'object' ? theme : {};
+    var root = document.documentElement;
+    var values = {
+      '--answer-bg': /^#[0-9A-Fa-f]{6}$/.test(String(source.background_color || '')) ? source.background_color : '#f5f7fb',
+      '--answer-font': /^[\p{L}\p{N} ,'"\-\.]+$/u.test(String(source.font_family || '')) ? source.font_family : 'system-ui, sans-serif',
+      '--answer-size': /^\d{1,3}(px|rem|em)$/.test(String(source.font_size || '')) ? source.font_size : '16px',
+      '--answer-color': /^#[0-9A-Fa-f]{6}$/.test(String(source.color || '')) ? source.color : '#15233b',
+      '--answer-spacing': /^-?\d{1,3}(px|rem|em)?$/.test(String(source.letter_spacing || '')) ? source.letter_spacing : '0',
+      '--answer-align': ['left', 'center', 'right', 'justify'].indexOf(String(source.text_align || '')) !== -1 ? source.text_align : 'left'
+    };
+    Object.keys(values).forEach(function (key) { root.style.setProperty(key, values[key]); });
+  }
+
   function init() {
     if (app) app.addEventListener('click', onRichImageClick);
     registerAntiCheat();
@@ -484,6 +586,12 @@
     loadLink().then(function (link) {
       state.link = link;
       state.settings = link.settings && typeof link.settings === 'object' ? link.settings : {};
+      state.answerTheme = link.answer_theme && typeof link.answer_theme === 'object' ? link.answer_theme : {};
+      applyAnswerTheme(state.answerTheme);
+      if (toText(link.type) === 'query') {
+        renderQueryHome(link);
+        return;
+      }
       var savedToken = getStored('session', '');
       if (savedToken) {
         state.sessionToken = savedToken;
@@ -515,14 +623,22 @@
     });
   }
 
+  function makeEventId() {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      return window.crypto.randomUUID();
+    }
+    return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+  }
+
   function reportCheatEvent(type, message) {
     if (!isExamSession() || !state.sessionToken || state.submitting || state.examExpired) return;
+    var eventId = makeEventId();
     state.cheatCount += 1;
     updateCheatCount();
     toast(message, 'warning');
     api('/api/s/sessions/' + encodeURIComponent(state.sessionToken) + '/events', {
       method: 'POST',
-      body: { type: type }
+      body: { type: type, event_id: eventId }
     }).then(function (data) {
       if (data && typeof data.count === 'number') {
         state.cheatCount = data.count;
