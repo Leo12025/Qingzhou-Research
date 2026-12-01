@@ -43,7 +43,8 @@
     { type: 'page_break', name: '分页符', priority: 'P0', answer: false }
   ];
 
-  var OPTION_TYPES = { single_choice: 1, multiple_choice: 1, dropdown: 1, list: 1, image_choice: 1, ranking: 1 };
+  var OPTION_TYPES = { single_choice: 1, multiple_choice: 1, dropdown: 1, list: 1, image_choice: 1, ranking: 1, percentage: 1 };
+  var CHOICE_TYPES = OPTION_TYPES;
   var OTHER_TYPES = { single_choice: 1, multiple_choice: 1 };
   var SINGLE_TYPES = { single_choice: 1, dropdown: 1, image_choice: 1 };
   var MULTI_TYPES = { multiple_choice: 1, list: 1, ranking: 1, percentage: 1 };
@@ -51,6 +52,25 @@
   var TEXT_TYPES = { text: 1, textarea: 1, phone: 1, email: 1, url: 1, blank_fill: 1, essay: 1, rich_text: 1 };
   var NON_ANSWER_TYPES = { statement: 1, page_break: 1 };
   var EXAM_OBJECTIVE_TYPES = { single_choice: 1, multiple_choice: 1, dropdown: 1, list: 1, true_false: 1, image_choice: 1 };
+  var QUESTION_SHAPES = [
+    { name: 'choice', types: CHOICE_TYPES },
+    { name: 'text', types: { text: 1, textarea: 1, phone: 1, email: 1, url: 1, id_card: 1, blank_fill: 1, essay: 1, rich_text: 1 } },
+    { name: 'number', types: { number: 1, rating: 1, slider: 1, calculation: 1 } },
+    { name: 'date', types: { date: 1, datetime: 1, time: 1 } },
+    { name: 'matrix', types: { matrix_single: 1, matrix_multiple: 1, matrix_rating: 1 } },
+    { name: 'multi_text', types: { multi_text: 1 } },
+    { name: 'file', types: { file_upload: 1, signature: 1, exam_file: 1 } },
+    { name: 'address', types: { address: 1 } },
+    { name: 'true_false', types: { true_false: 1 } },
+    { name: 'static', types: { statement: 1, page_break: 1 } },
+    { name: 'other', types: { maxdiff: 1 } }
+  ];
+  var SHAPE_SETTINGS = {
+    choice: [],
+    text: ['maxlength', 'rows'],
+    number: ['min', 'max', 'step'],
+    date: ['min_date', 'max_date']
+  };
 
   var app = document.getElementById('app');
   var toastRoot = document.getElementById('toastRoot');
@@ -2529,6 +2549,7 @@
         markDirty();
       });
       form.appendChild(el('div', { class: 'field' }, el('label', { text: '题目代码' }), code, el('span', { class: 'field-hint', text: '提交与错误定位使用该代码' })));
+      form.appendChild(renderQuestionTypeField(question));
 
       var questionOwnerId = question.db_id || null;
       var titleField = createRichField({
@@ -2571,6 +2592,37 @@
       form.appendChild(renderExamQuestionSettings(question));
 
       right.appendChild(form);
+    }
+
+    function renderQuestionTypeField(question) {
+      var typeSelect = el('select', { class: 'select' });
+      var types = state.questionTypes.slice();
+      if (!types.some(function (item) { return item.type === question.type; })) {
+        types.unshift({ type: question.type, name: typeName(question.type), priority: '' });
+      }
+      var priority = { P0: 0, P1: 1, P2: 2 };
+      types.sort(function (left, right) {
+        var l = priority[left.priority] === undefined ? 3 : priority[left.priority];
+        var r = priority[right.priority] === undefined ? 3 : priority[right.priority];
+        return l - r;
+      });
+      types.forEach(function (item) {
+        var option = el('option', { value: item.type, text: item.name || item.type });
+        if (item.type === question.type) option.selected = true;
+        typeSelect.appendChild(option);
+      });
+      typeSelect.addEventListener('change', function () {
+        var previousType = question.type;
+        convertQuestionType(question, typeSelect.value, previousType);
+        markDirty();
+        renderCanvas();
+        renderProperties();
+      });
+      return el('div', { class: 'field' },
+        el('label', { text: '题型' }),
+        typeSelect,
+        el('span', { class: 'field-hint', text: '选项题型之间切换会保留选项；跨类切换会保留题干并重置不兼容配置。' })
+      );
     }
 
     function renderExamQuestionSettings(question) {
@@ -3842,6 +3894,90 @@
   function typeName(type) {
     var found = state.questionTypes.filter(function (item) { return item.type === type; })[0];
     return found ? found.name : type;
+  }
+
+  function shapeOf(type) {
+    for (var i = 0; i < QUESTION_SHAPES.length; i += 1) {
+      if (QUESTION_SHAPES[i].types[type]) return QUESTION_SHAPES[i].name;
+    }
+    return 'other';
+  }
+
+  function defaultOptionsForType(type) {
+    if (!OPTION_TYPES[type]) return [];
+    return ['选项一', '选项二', '选项三'].map(function (label, index) {
+      return {
+        code: String.fromCharCode(65 + index),
+        label: label,
+        score: null,
+        sort_order: index,
+        is_exclusive: false,
+        is_other: false
+      };
+    });
+  }
+
+  function clearLogicOptionActions(question) {
+    var code = toText(question.code).toUpperCase();
+    var logic = (state.editor && state.editor.draft && state.editor.draft.logic) || [];
+    logic.forEach(function (rule) {
+      if (!Array.isArray(rule.actions)) return;
+      rule.actions = rule.actions.filter(function (action) {
+        return toText(action.target_question_code).toUpperCase() !== code || !toText(action.target_option_code);
+      });
+    });
+  }
+
+  function convertQuestionType(question, nextType, previousType) {
+    if (!nextType || nextType === previousType) return;
+    var prevShape = shapeOf(previousType);
+    var nextShape = shapeOf(nextType);
+    var oldSettings = question.settings && typeof question.settings === 'object' ? question.settings : {};
+    var nextSettings = {};
+
+    ['sensitive', 'exam', 'validation_rules'].forEach(function (key) {
+      if (oldSettings[key] !== undefined) nextSettings[key] = oldSettings[key];
+    });
+    if (prevShape === nextShape) {
+      (SHAPE_SETTINGS[nextShape] || []).forEach(function (key) {
+        if (oldSettings[key] !== undefined) nextSettings[key] = oldSettings[key];
+      });
+    } else {
+      if (nextType === 'rating') {
+        nextSettings.min = 1;
+        nextSettings.max = 5;
+        nextSettings.step = 1;
+      } else if (nextType === 'number') {
+        nextSettings.min = 0;
+        nextSettings.max = 100;
+      } else if (nextType === 'text') {
+        nextSettings.maxlength = 200;
+      } else if (nextType === 'textarea') {
+        nextSettings.maxlength = 1000;
+        nextSettings.rows = 4;
+      }
+    }
+    if (nextSettings.exam && typeof nextSettings.exam === 'object') {
+      if (!EXAM_OBJECTIVE_TYPES[nextType]) delete nextSettings.exam.answer;
+      if (prevShape !== nextShape) delete nextSettings.exam.manual_grading;
+    }
+    question.settings = nextSettings;
+
+    var previousUsesOptions = !!OPTION_TYPES[previousType];
+    var nextUsesOptions = !!OPTION_TYPES[nextType];
+    if (nextUsesOptions) {
+      if (!previousUsesOptions || !Array.isArray(question.options) || !question.options.length) {
+        question.options = defaultOptionsForType(nextType);
+      }
+    } else {
+      if (previousUsesOptions) clearLogicOptionActions(question);
+      question.options = [];
+    }
+
+    if (NON_ANSWER_TYPES[nextType]) question.required = false;
+    else if (NON_ANSWER_TYPES[previousType]) question.required = true;
+
+    question.type = nextType;
   }
 
   /* ---------- 统计 ---------- */
