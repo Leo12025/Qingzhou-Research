@@ -18,6 +18,7 @@ final class RegistrationTokenService
         AccessService::assertManager($userId, $teamId);
 
         $rows = Db::table('registration_tokens')
+            ->field('id,kind,status,max_uses,used_count,expires_at,note,team_id,created_by,created_at,updated_at')
             ->where('team_id', $teamId)
             ->order('id', 'desc')
             ->select()
@@ -52,7 +53,7 @@ final class RegistrationTokenService
 
         $token = bin2hex(random_bytes(16));
         $id = (int) Db::table('registration_tokens')->insertGetId([
-            'token' => $token,
+            'token_hash' => hash('sha256', $token),
             'kind' => $kind,
             'status' => 'active',
             'max_uses' => $maxUses,
@@ -98,7 +99,7 @@ final class RegistrationTokenService
         if ($token === '') {
             throw ApiException::validation('请输入注册令牌', ['registration_token' => ['不能为空']]);
         }
-        $row = Db::table('registration_tokens')->where('token', $token)->find();
+        $row = Db::table('registration_tokens')->where('token_hash', hash('sha256', $token))->find();
         if (
             $row === null
             || (string) $row['status'] !== 'active'

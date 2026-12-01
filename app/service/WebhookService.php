@@ -190,18 +190,25 @@ final class WebhookService
                 continue;
             }
 
-            $deliveryId = (int) Db::table('webhook_deliveries')->insertGetId([
-                'endpoint_id' => $endpointId,
-                'event' => $event,
-                'event_id' => $eventId,
-                'payload_json' => $body,
-                'status' => 'pending',
-                'attempts' => 0,
-                'response_code' => null,
-                'error_msg' => null,
-                'created_at' => date('Y-m-d H:i:s'),
-                'delivered_at' => null,
-            ]);
+            try {
+                $deliveryId = (int) Db::table('webhook_deliveries')->insertGetId([
+                    'endpoint_id' => $endpointId,
+                    'event' => $event,
+                    'event_id' => $eventId,
+                    'payload_json' => $body,
+                    'status' => 'pending',
+                    'attempts' => 0,
+                    'response_code' => null,
+                    'error_msg' => null,
+                    'created_at' => date('Y-m-d H:i:s'),
+                    'delivered_at' => null,
+                ]);
+            } catch (\Throwable $exception) {
+                if (stripos($exception->getMessage(), 'duplicate') !== false) {
+                    continue;
+                }
+                throw $exception;
+            }
 
             try {
                 $secret = CryptoService::decrypt((string) $endpoint['secret_encrypted'], self::appKey());

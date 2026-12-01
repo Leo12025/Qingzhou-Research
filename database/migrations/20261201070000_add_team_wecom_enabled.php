@@ -6,19 +6,23 @@ class AddTeamWecomEnabled extends Migrator
 {
     public function up()
     {
-        $this->table('teams')
-            ->addColumn('wecom_enabled', 'boolean', [
+        $teams = $this->table('teams');
+        if (!$teams->hasColumn('wecom_enabled')) {
+            $teams->addColumn('wecom_enabled', 'boolean', [
                 'null' => false,
                 'default' => 0,
                 'comment' => '团队级企微高级功能开关',
-            ])
-            ->update();
+            ])->update();
+        }
 
         $this->execute('UPDATE teams SET wecom_enabled = 1 WHERE id IN (SELECT team_id FROM wecom_configs WHERE status = 1)');
     }
 
     public function down()
     {
-        $this->table('teams')->removeColumn('wecom_enabled')->update();
+        $teams = $this->table('teams');
+        if ($teams->hasColumn('wecom_enabled')) {
+            $teams->removeColumn('wecom_enabled')->update();
+        }
     }
 }
