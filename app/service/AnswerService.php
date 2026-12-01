@@ -722,7 +722,7 @@ final class AnswerService
         $masked = null;
 
         if ($sensitive) {
-            $secret = (string) env('APP_KEY', '');
+            $secret = (string) setting('APP_KEY', '');
             $cipher = CryptoService::encrypt(self::encode($answerJson), $secret);
             $masked = CryptoService::mask($type, (string) $plain);
             $answerJson = ['masked' => $masked];

@@ -34,6 +34,10 @@ $renderStaticPage = static function (string $relativePath): Response {
     ]);
 };
 
+Route::get('install', 'Install/index');
+Route::post('install/check', 'Install/check');
+Route::post('install/run', 'Install/run');
+
 Route::get('', static function () use ($renderStaticPage) {
     return $renderStaticPage('home/index.html');
 });

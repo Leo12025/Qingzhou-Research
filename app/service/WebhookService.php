@@ -285,7 +285,7 @@ final class WebhookService
         }
 
         $scheme = strtolower((string) $parts['scheme']);
-        $production = in_array(strtolower(trim((string) env('APP_ENV', ''))), ['production', 'prod'], true);
+        $production = in_array(strtolower(trim((string) setting('APP_ENV', ''))), ['production', 'prod'], true);
         if (!in_array($scheme, $production ? ['https'] : ['http', 'https'], true)) {
             throw ApiException::validation('Webhook URL 必须使用 HTTPS', ['url' => ['生产环境仅支持 HTTPS']]);
         }
@@ -375,7 +375,7 @@ final class WebhookService
 
     private static function appKey(): string
     {
-        return (string) env('APP_KEY', '');
+        return (string) setting('APP_KEY', '');
     }
 
     private static function decodeArray(mixed $value): array

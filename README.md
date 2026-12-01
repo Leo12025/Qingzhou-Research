@@ -10,7 +10,7 @@
 - 高级功能：租户中心按团队开通高级团队，同时解锁考试模式与企微投放；普通团队保留问卷、表单、投票与查询能力，前台提供版本差异展示。
 - 数据消费：队列聚合统计、答卷筛选、CSV/Excel/Word 导出、异步导出任务、签名下载链接。
 - 查询模式：导入 CSV/XLSX，支持单元格图片、关键字查询、默认/隐藏条件、渠道规则、自定义展示列与标题模板，可用于准考证信息和成绩查询。
-- 租户中心：由环境变量指定的平台管理员管理全平台设置（含注册方式）、用户、团队与成员，支持平台级团队合并与拆分的可选数据迁移；团队中心由团队 owner 管理本团队资料、用户、成员和注册令牌；写操作写入审计日志。
+- 租户中心：由安装期配置指定的平台管理员管理全平台设置（含注册方式）、用户、团队与成员，支持平台级团队合并与拆分的可选数据迁移；团队中心由团队 owner 管理本团队资料、用户、成员和注册令牌；写操作写入审计日志。
 - 注册方式：开放注册、关闭注册、邀请注册、指定链接注册；服务端强制执行，邀请码/链接令牌支持过期与次数限制，并绑定团队，注册后直接进入该团队。
 - 答卷样式：平台级背景色、字体、字号、颜色、字间距和对齐方式，通过短链接口下发并由答卷页应用。
 - 权限与审计：团队角色（viewer/analyst/editor/owner）、敏感字段脱敏、导出权限与操作日志。
@@ -47,46 +47,49 @@
 git clone <repository-url> wj
 cd wj
 composer install --no-dev --optimize-autoloader
-
-cp .example.env .env
-# 编辑 .env：填写数据库、JWT_SECRET、APP_KEY 等
 ```
 
-创建数据库并执行迁移：
+先创建空数据库，并确保运行时目录可写：
 
 ```bash
 mysql -uroot -p -e "CREATE DATABASE surveyhub DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
-php think migrate:run
-```
-
-确保运行时目录可写：
-
-```bash
 mkdir -p runtime public/uploads
 chmod -R 775 runtime public/uploads
 ```
 
-本地启动：
+启动应用后访问 `/install`：
 
 ```bash
 php think run
 ```
+
+浏览器打开 `http://localhost:8000/install`，按向导完成环境检查、数据库配置、迁移和首个平台管理员创建。安装成功后会写入 `runtime/install.lock`，安装入口随即失效。
+
+也可以使用命令行安装：先在 `runtime/settings.php` 写入下表配置项，再执行迁移。
+
+```bash
+php think migrate:run
+```
+
+页面安装会把全部应用配置写入 `runtime/settings.php`（已忽略提交，权限 `0600`），包括数据库连接、应用密钥和首个平台管理员用户名；数据库密码含特殊字符时也无需手工转义。文件由安装向导生成，请勿提交到版本库。
 
 浏览器访问：
 
 - 管理端：`http://localhost:8000/admin`
 - 答卷短链：`http://localhost:8000/s/{share_hash}`
 
-生产环境请将 Web 根目录指向 `public/`，并将所有不存在的文件请求重写到 `public/index.php`。务必关闭调试：
+生产环境请将 Web 根目录指向 `public/`，并将所有不存在的文件请求重写到 `public/index.php`。务必在 `runtime/settings.php` 中关闭调试：
 
-```ini
-APP_DEBUG = false
-APP_ENV = production
+```php
+'APP_DEBUG' => false,
+'APP_ENV' => 'production',
 ```
 
 ## 配置说明
 
-`.env` 主要配置项：
+所有应用配置集中在 `runtime/settings.php`，该文件由安装向导生成并已被忽略提交；项目不保留环境变量文件。
+
+`runtime/settings.php` 主要配置项：
 
 | 配置项 | 说明 |
 | --- | --- |
@@ -103,6 +106,8 @@ APP_ENV = production
 | `APP_KEY` | 应用密钥，建议 32 字节随机值 |
 | `PLATFORM_ADMIN_USERNAMES` | 仅用于迁移初始化 `users.is_platform_admin`，多个用户名用英文逗号分隔 |
 | `DEFAULT_LANG` | 默认语言，默认 `zh-cn` |
+
+可用 `php -r 'echo bin2hex(random_bytes(32)), PHP_EOL;'` 生成 `JWT_SECRET` 与 `APP_KEY`。旧部署升级时，请将原有配置一次性写入 `runtime/settings.php` 后再删除旧的环境变量文件；`setting()` 仍兼容读取历史 `runtime/installed.php`，但不再读取系统环境变量。
 
 平台管理员身份由 `users.is_platform_admin` 标识，迁移时按 `PLATFORM_ADMIN_USERNAMES` 初始化一次，之后在租户中心维护；团队 owner 无法修改平台管理员账号。
 
@@ -202,7 +207,7 @@ grep -R -n -E 'innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new
 
 ## 发布前检查清单
 
-- `.env` 未提交，且生产环境使用独立强随机 `JWT_SECRET` 与 `APP_KEY`。
+- `runtime/settings.php` 未被提交，权限为 `0600`，且生产环境使用独立强随机 `JWT_SECRET` 与 `APP_KEY`。
 - `APP_DEBUG=false`，错误详情不对外暴露。
 - Web 根目录指向 `public/`，`runtime/` 与 `public/uploads/` 可写但不提交内容。
 - 已执行 `php think migrate:run`，`php think migrate:status` 显示全部为 `up`。

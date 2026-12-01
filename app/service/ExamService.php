@@ -50,7 +50,7 @@ final class ExamService
         $json = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         $encoded = rtrim(strtr(base64_encode($json), '+/', '-_'), '=');
 
-        return $encoded . '.' . hash_hmac('sha256', $encoded, (string) env('APP_KEY', 'change-me'));
+        return $encoded . '.' . hash_hmac('sha256', $encoded, (string) setting('APP_KEY', 'change-me'));
     }
 
     private static function decodeDeviceToken(string $token): ?array
@@ -62,7 +62,7 @@ final class ExamService
         if (count($parts) !== 2 || $parts[0] === '' || $parts[1] === '') {
             return null;
         }
-        if (!hash_equals(hash_hmac('sha256', $parts[0], (string) env('APP_KEY', 'change-me')), $parts[1])) {
+        if (!hash_equals(hash_hmac('sha256', $parts[0], (string) setting('APP_KEY', 'change-me')), $parts[1])) {
             return null;
         }
         $json = base64_decode(strtr($parts[0], '-_', '+/'), true);

@@ -988,6 +988,6 @@ final class AttachmentService
 
     private static function appKey(): string
     {
-        return (string) env('APP_KEY', 'change-me');
+        return (string) setting('APP_KEY', 'change-me');
     }
 }

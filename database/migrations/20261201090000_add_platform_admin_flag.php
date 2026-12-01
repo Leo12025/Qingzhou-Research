@@ -15,7 +15,7 @@ class AddPlatformAdminFlag extends Migrator
             ])->update();
         }
 
-        $names = preg_split('/[\s,;]+/', strtolower(trim((string) env('PLATFORM_ADMIN_USERNAMES', ''))) ?: '');
+        $names = preg_split('/[\s,;]+/', strtolower(trim((string) setting('PLATFORM_ADMIN_USERNAMES', ''))) ?: '');
         $names = array_values(array_filter(array_map(
             static fn ($name) => strtolower(trim((string) $name)),
             $names ?: []

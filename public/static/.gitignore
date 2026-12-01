@@ -3,6 +3,8 @@
 !/home/
 !/admin/
 !/answer/
+!/install/
 !/home/**
 !/admin/**
 !/answer/**
+!/install/**

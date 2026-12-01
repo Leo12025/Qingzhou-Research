@@ -608,7 +608,7 @@ final class WecomService
 
     private static function appKey(): string
     {
-        return (string) env('APP_KEY', '');
+        return (string) setting('APP_KEY', '');
     }
 
     private static function audit(int $userId, int $teamId, string $action, array $detail): void

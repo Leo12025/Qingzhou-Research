@@ -146,7 +146,7 @@ final class PlatformSettingsService
             try {
                 $config['api_key'] = CryptoService::decrypt(
                     (string) $config['api_key_encrypted'],
-                    (string) env('APP_KEY', '')
+                    (string) setting('APP_KEY', '')
                 );
             } catch (Throwable $exception) {
                 $config['api_key'] = '';
@@ -208,7 +208,7 @@ final class PlatformSettingsService
             if (mb_strlen($apiKey) > 512) {
                 throw ApiException::validation('AI 配置无效', ['ai_config' => ['密钥过长']]);
             }
-            $config['api_key_encrypted'] = CryptoService::encrypt($apiKey, (string) env('APP_KEY', ''));
+            $config['api_key_encrypted'] = CryptoService::encrypt($apiKey, (string) setting('APP_KEY', ''));
         }
 
         return $config;

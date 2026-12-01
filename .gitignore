@@ -1,7 +1,4 @@
 *.log
-.env
-.env.*
-!.example.env
 composer.phar
 /tools/composer-setup.php
 .DS_Store

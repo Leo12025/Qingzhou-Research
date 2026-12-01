@@ -289,7 +289,7 @@ final class ExportService
             try {
                 $plain = CryptoService::decrypt(
                     (string) $answer['answer_cipher'],
-                    (string) env('APP_KEY', '')
+                    (string) setting('APP_KEY', '')
                 );
                 $json = json_decode($plain, true);
                 if (is_array($json)) {

@@ -2,7 +2,7 @@
 
 return [
     // 默认使用的数据库连接配置
-    'default'         => env('DB_DRIVER', 'mysql'),
+    'default'         => setting('DB_DRIVER', 'mysql'),
 
     // 自定义时间查询规则
     'time_query_rule' => [],
@@ -22,23 +22,23 @@ return [
     'connections'     => [
         'mysql' => [
             // 数据库类型
-            'type'            => env('DB_TYPE', 'mysql'),
+            'type'            => setting('DB_TYPE', 'mysql'),
             // 服务器地址
-            'hostname'        => env('DB_HOST', '127.0.0.1'),
+            'hostname'        => setting('DB_HOST', '127.0.0.1'),
             // 数据库名
-            'database'        => env('DB_NAME', ''),
+            'database'        => setting('DB_NAME', ''),
             // 用户名
-            'username'        => env('DB_USER', 'root'),
+            'username'        => setting('DB_USER', 'root'),
             // 密码
-            'password'        => env('DB_PASS', ''),
+            'password'        => setting('DB_PASS', ''),
             // 端口
-            'hostport'        => env('DB_PORT', '3306'),
+            'hostport'        => setting('DB_PORT', '3306'),
             // 数据库连接参数
             'params'          => [],
             // 数据库编码
-            'charset'         => env('DB_CHARSET', 'utf8mb4'),
+            'charset'         => setting('DB_CHARSET', 'utf8mb4'),
             // 数据库表前缀
-            'prefix'          => env('DB_PREFIX', ''),
+            'prefix'          => setting('DB_PREFIX', ''),
 
             // 数据库部署方式:0 集中式(单一服务器),1 分布式(主从服务器)
             'deploy'          => 0,
@@ -53,7 +53,7 @@ return [
             // 是否需要断线重连
             'break_reconnect' => false,
             // 监听SQL
-            'trigger_sql'     => env('APP_DEBUG', true),
+            'trigger_sql'     => setting('APP_DEBUG', true),
             // 开启字段缓存
             'fields_cache'    => false,
         ],

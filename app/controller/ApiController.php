@@ -17,7 +17,7 @@ abstract class ApiController extends BaseController
     protected function issueAdminTokenCookie(string $token): void
     {
         Cookie::set(self::ADMIN_TOKEN_COOKIE, $token, [
-            'expire' => (int) env('JWT_TTL', 7200),
+            'expire' => (int) setting('JWT_TTL', 7200),
             'httponly' => true,
             'secure' => $this->request->isSsl(),
             'samesite' => 'Lax',

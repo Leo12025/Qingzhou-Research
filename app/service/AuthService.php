@@ -192,7 +192,7 @@ final class AuthService
             'username' => $username,
             'team_id' => $teamId,
             'role' => $role,
-        ], (string) env('JWT_SECRET', 'change-me'), (int) env('JWT_TTL', 7200), (string) env('JWT_ALG', 'HS256'));
+        ], (string) setting('JWT_SECRET', 'change-me'), (int) setting('JWT_TTL', 7200), (string) setting('JWT_ALG', 'HS256'));
 
         return [
             'token' => $token,

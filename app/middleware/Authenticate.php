@@ -23,8 +23,8 @@ class Authenticate
         if ($token === '') {
             throw ApiException::authRequired();
         }
-        $secret = (string) env('JWT_SECRET', 'change-me');
-        $algorithm = (string) env('JWT_ALG', 'HS256');
+        $secret = (string) setting('JWT_SECRET', 'change-me');
+        $algorithm = (string) setting('JWT_ALG', 'HS256');
         $claims = JwtService::parse($token, $secret, $algorithm);
 
         $userId = (int) ($claims['sub'] ?? 0);
