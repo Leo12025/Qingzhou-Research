@@ -383,8 +383,19 @@ final class SurveyService
             ExamService::syncPaper($surveyId, (int) $survey['team_id'], $draft);
         }
 
+        $newShareHash = self::generateShareHash();
+        Db::table('survey_share_hashes')->where('survey_id', $surveyId)->update(['is_current' => 0]);
+        Db::table('survey_share_hashes')->insert([
+            'survey_id' => $surveyId,
+            'share_hash' => $newShareHash,
+            'version_id' => $versionId,
+            'is_current' => 1,
+            'created_at' => $now,
+        ]);
+
         Db::table('surveys')->where('id', $surveyId)->update([
             'status' => 'collecting',
+            'share_hash' => $newShareHash,
             'current_version_id' => $versionId,
             'published_at' => $now,
             'closed_at' => null,
@@ -576,12 +587,35 @@ final class SurveyService
 
     public static function findByShareHash(string $hash): ?array
     {
+        return self::resolveShareHash($hash)['survey'];
+    }
+
+    public static function resolveShareHash(string $hash): array
+    {
         $row = Db::table('surveys')
             ->where('share_hash', $hash)
             ->whereNull('deleted_at')
             ->find();
+        if ($row !== null) {
+            $survey = self::toArray($row);
+            return ['survey' => $survey, 'is_old' => false, 'new_hash' => (string) $survey['share_hash']];
+        }
 
-        return self::toArray($row);
+        $history = Db::table('survey_share_hashes')->where('share_hash', $hash)->find();
+        if ($history === null) {
+            return ['survey' => null, 'is_old' => false, 'new_hash' => ''];
+        }
+
+        $row = Db::table('surveys')
+            ->where('id', (int) $history['survey_id'])
+            ->whereNull('deleted_at')
+            ->find();
+        if ($row === null) {
+            return ['survey' => null, 'is_old' => false, 'new_hash' => ''];
+        }
+
+        $survey = self::toArray($row);
+        return ['survey' => $survey, 'is_old' => true, 'new_hash' => (string) $survey['share_hash']];
     }
 
     private static function changeStatus(
@@ -779,7 +813,8 @@ final class SurveyService
     {
         do {
             $hash = bin2hex(random_bytes(6));
-        } while (Db::table('surveys')->where('share_hash', $hash)->find() !== null);
+        } while (Db::table('surveys')->where('share_hash', $hash)->find() !== null
+            || Db::table('survey_share_hashes')->where('share_hash', $hash)->find() !== null);
 
         return $hash;
     }

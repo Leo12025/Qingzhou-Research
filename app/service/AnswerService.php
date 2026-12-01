@@ -13,8 +13,19 @@ final class AnswerService
 {
     public static function link(string $hash): array
     {
-        $survey = SurveyService::findByShareHash($hash);
-        if ($survey === null || (string) $survey['status'] !== 'collecting') {
+        $resolved = SurveyService::resolveShareHash($hash);
+        $survey = $resolved['survey'];
+        if ($survey === null) {
+            throw ApiException::shareHashNotFound();
+        }
+        if ($resolved['is_old']) {
+            return [
+                'updated' => true,
+                'new_share_url' => '/s/' . $resolved['new_hash'],
+                'message' => '问卷已更新，请使用新链接继续填写',
+            ];
+        }
+        if ((string) $survey['status'] !== 'collecting') {
             throw ApiException::shareHashNotFound();
         }
 
@@ -53,6 +64,9 @@ final class AnswerService
     public static function createSession(string $hash, array $payload, array $context): array
     {
         $link = self::link($hash);
+        if (!empty($link['updated'])) {
+            throw ApiException::of('SHARE_HASH_UPDATED', (string) ($link['message'] ?? '问卷已更新，请使用新链接填写'), 409);
+        }
         $survey = SurveyService::findByShareHash($hash);
         if ($survey === null) {
             throw ApiException::shareHashNotFound();

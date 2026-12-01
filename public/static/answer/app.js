@@ -476,6 +476,28 @@
     app.appendChild(host);
   }
 
+  function renderUpdatedLink(link) {
+    var target = toText(link && link.new_share_url);
+    var message = toText(link && link.message) || '问卷已更新，请使用新链接继续填写';
+    if (!target) {
+      renderBlock('问卷已更新', message, '重新加载', function () { window.location.reload(); });
+      return;
+    }
+    var redirected = false;
+    function go() {
+      if (redirected) return;
+      redirected = true;
+      var next = new URL(target, window.location.href);
+      var current = new URL(window.location.href);
+      current.searchParams.forEach(function (value, key) {
+        if (key !== 'v') next.searchParams.set(key, value);
+      });
+      window.location.replace(next.pathname + next.search);
+    }
+    renderBlock('问卷已更新', message + '，3 秒后自动前往新链接。', '立即前往', go);
+    window.setTimeout(go, 3000);
+  }
+
   function renderQueryHome(link) {
     clear(app);
     var card = el('div', { class: 'query-card' });
@@ -596,6 +618,10 @@
     renderLoading('正在加载问卷信息…');
     loadLink().then(function (link) {
       state.link = link;
+      if (link.updated === true) {
+        renderUpdatedLink(link);
+        return;
+      }
       state.settings = link.settings && typeof link.settings === 'object' ? link.settings : {};
       state.answerTheme = link.answer_theme && typeof link.answer_theme === 'object' ? link.answer_theme : {};
       applyAnswerTheme(state.answerTheme);
