@@ -11,6 +11,11 @@ use ZipArchive;
 
 final class SpreadsheetParserService
 {
+    private const MAX_XML_ENTRY_BYTES = 16 * 1024 * 1024;
+    private const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+    private const MAX_TOTAL_IMAGE_BYTES = 50 * 1024 * 1024;
+    private const MAX_IMAGE_COUNT = 100;
+
     /**
      * @return array{columns: array<int, string>, rows: array<int, array<string, mixed>>, images: array<int, array<string, mixed>>}
      */
@@ -84,7 +89,7 @@ final class SpreadsheetParserService
 
         $sharedStrings = self::readSharedStrings($zip);
         $sheetPath = self::findSheetPath($zip);
-        $sheetXml = $zip->getFromName($sheetPath);
+        $sheetXml = self::readZipEntry($zip, $sheetPath, self::MAX_XML_ENTRY_BYTES);
         if (!is_string($sheetXml)) {
             $zip->close();
             throw ApiException::validation('XLSX 工作表缺失');
@@ -214,7 +219,7 @@ final class SpreadsheetParserService
      */
     private static function readSharedStrings(ZipArchive $zip): array
     {
-        $xml = $zip->getFromName('xl/sharedStrings.xml');
+        $xml = self::readZipEntry($zip, 'xl/sharedStrings.xml', self::MAX_XML_ENTRY_BYTES);
         if (!is_string($xml)) {
             return [];
         }
@@ -288,7 +293,7 @@ final class SpreadsheetParserService
     {
         $sheetName = basename($sheetPath);
         $relsPath = dirname($sheetPath) . '/_rels/' . $sheetName . '.rels';
-        $relsXml = $zip->getFromName($relsPath);
+        $relsXml = self::readZipEntry($zip, $relsPath, self::MAX_XML_ENTRY_BYTES);
         if (!is_string($relsXml)) {
             return [];
         }
@@ -301,7 +306,7 @@ final class SpreadsheetParserService
         $target = (string) $drawingNodes->item(0)->getAttribute('Target');
         $drawingPath = self::normalizeZipPath(dirname($sheetPath), $target);
 
-        $drawingXml = $zip->getFromName($drawingPath);
+        $drawingXml = self::readZipEntry($zip, $drawingPath, self::MAX_XML_ENTRY_BYTES);
         if (!is_string($drawingXml)) {
             return [];
         }
@@ -314,7 +319,12 @@ final class SpreadsheetParserService
 
         $imageRels = self::readDrawingRels($zip, $drawingPath);
         $images = [];
+        $imageCount = 0;
+        $totalImageBytes = 0;
         foreach ($anchors as $anchor) {
+            if ($imageCount >= self::MAX_IMAGE_COUNT) {
+                throw ApiException::validation('XLSX 图片数量超过限制');
+            }
             $from = $xpath->query('.//*[local-name()="from"]', $anchor)->item(0);
             $blip = $xpath->query('.//*[local-name()="blip"]', $anchor)->item(0);
             if ($from === null || $blip === null) {
@@ -330,7 +340,18 @@ final class SpreadsheetParserService
                 'embed'
             );
             $mediaPath = $imageRels[$embed] ?? '';
-            $content = $mediaPath === '' ? false : $zip->getFromName($mediaPath);
+            if ($mediaPath === '') {
+                continue;
+            }
+            $stat = $zip->statName($mediaPath);
+            $imageBytes = is_array($stat) ? (int) ($stat['size'] ?? 0) : 0;
+            if ($imageBytes > self::MAX_IMAGE_BYTES) {
+                throw ApiException::validation('XLSX 单张图片超过大小限制');
+            }
+            if ($totalImageBytes + $imageBytes > self::MAX_TOTAL_IMAGE_BYTES) {
+                throw ApiException::validation('XLSX 图片总大小超过限制');
+            }
+            $content = self::readZipEntry($zip, $mediaPath, self::MAX_IMAGE_BYTES);
             if ($content === false) {
                 continue;
             }
@@ -345,6 +366,8 @@ final class SpreadsheetParserService
                 'mime' => self::detectMime($tmpPath),
                 'original_name' => basename($mediaPath),
             ];
+            $imageCount++;
+            $totalImageBytes += strlen($content);
         }
 
         return $images;
@@ -356,7 +379,7 @@ final class SpreadsheetParserService
     private static function readDrawingRels(ZipArchive $zip, string $drawingPath): array
     {
         $relsPath = dirname($drawingPath) . '/_rels/' . basename($drawingPath) . '.rels';
-        $xml = $zip->getFromName($relsPath);
+        $xml = self::readZipEntry($zip, $relsPath, self::MAX_XML_ENTRY_BYTES);
         if (!is_string($xml)) {
             return [];
         }
@@ -377,6 +400,21 @@ final class SpreadsheetParserService
         }
 
         return $map;
+    }
+
+    private static function readZipEntry(ZipArchive $zip, string $name, int $maxBytes)
+    {
+        $stat = $zip->statName($name);
+        if (is_array($stat) && (int) ($stat['size'] ?? 0) > $maxBytes) {
+            throw ApiException::validation('XLSX 文件内容超过大小限制');
+        }
+
+        $content = $zip->getFromName($name);
+        if (is_string($content) && strlen($content) > $maxBytes) {
+            throw ApiException::validation('XLSX 文件内容超过大小限制');
+        }
+
+        return $content;
     }
 
     private static function normalizeZipPath(string $base, string $target): string

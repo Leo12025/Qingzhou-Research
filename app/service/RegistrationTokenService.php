@@ -145,6 +145,7 @@ final class RegistrationTokenService
             ->where('kind', $kind)
             ->where('status', 'active')
             ->where('used_count', '<', Db::raw('max_uses'))
+            ->whereRaw('(expires_at IS NULL OR expires_at > ?)', [date('Y-m-d H:i:s')])
             ->update([
                 'used_count' => Db::raw('used_count+1'),
                 'updated_at' => date('Y-m-d H:i:s'),

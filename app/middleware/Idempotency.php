@@ -38,6 +38,8 @@ class Idempotency
             'scope' => $scope,
             'method' => strtoupper($request->method()),
             'path' => $path,
+            'query' => $request->get(),
+            'team' => trim((string) $request->header('X-Team-Id', '')),
             'body' => $request->getContent(),
         ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
 
@@ -75,15 +77,21 @@ class Idempotency
             return 'user:' . $userId;
         }
 
-        $fingerprint = trim((string) $request->header('X-Device-Fingerprint', ''));
-        if ($fingerprint !== '') {
-            return 'device:' . $fingerprint;
-        }
-
-        if (preg_match('#(?:^|/)sessions/([^/]+)#', $request->pathinfo(), $matches) === 1) {
+        $path = strtolower(trim($request->pathinfo(), '/'));
+        if (preg_match('#(?:^|/)sessions/([^/]+)#', $path, $matches) === 1) {
             return 'session:' . $matches[1];
         }
 
-        return 'ip:' . $request->ip();
+        $fingerprint = trim((string) $request->header('X-Device-Fingerprint', ''));
+        if ($fingerprint !== '') {
+            return 'device:' . $fingerprint . '|ip:' . $request->ip();
+        }
+
+        $userAgent = hash('sha256', trim((string) $request->header('User-Agent', '')));
+        if (preg_match('#^api/s/links/([^/]+)/sessions$#', $path, $matches) === 1) {
+            return 'link:' . strtolower($matches[1]) . '|ip:' . $request->ip() . '|ua:' . $userAgent;
+        }
+
+        return 'anon:' . hash('sha256', $request->ip() . '|' . $userAgent);
     }
 }

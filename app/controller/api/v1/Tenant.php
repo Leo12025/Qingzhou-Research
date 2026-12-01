@@ -26,7 +26,7 @@ class Tenant extends ApiController
 
     public function users(): Response
     {
-        return $this->success(TenantService::users());
+        return $this->success(TenantService::users($this->userId()));
     }
 
     public function saveUser(int $id = 0): Response
@@ -41,7 +41,7 @@ class Tenant extends ApiController
 
     public function teams(): Response
     {
-        return $this->success(TenantService::teams());
+        return $this->success(TenantService::teams($this->userId()));
     }
 
     public function createTeam(): Response

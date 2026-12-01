@@ -101,10 +101,19 @@ APP_ENV = production
 | `JWT_ALG` | 签名算法，默认 `HS256` |
 | `JWT_TTL` | Token 有效期（秒），默认 `7200` |
 | `APP_KEY` | 应用密钥，建议 32 字节随机值 |
-| `PLATFORM_ADMIN_USERNAMES` | 平台管理员用户名，多个用英文逗号分隔；仅这些账号可访问租户中心 |
+| `PLATFORM_ADMIN_USERNAMES` | 仅用于迁移初始化 `users.is_platform_admin`，多个用户名用英文逗号分隔 |
 | `DEFAULT_LANG` | 默认语言，默认 `zh-cn` |
 
-上传文件保存在 `public/uploads/`，附件访问通过签名 URL 控制；请勿将该目录直接开放为静态文件列表。
+平台管理员身份由 `users.is_platform_admin` 标识，迁移时按 `PLATFORM_ADMIN_USERNAMES` 初始化一次，之后在租户中心维护；团队 owner 无法修改平台管理员账号。
+
+上传文件保存在 `public/uploads/`，附件访问通过签名 URL 控制；请勿将该目录直接开放为静态文件列表。生产环境应禁止 HTML 上传，并对上传目录强制下载与安全响应头，例如 Nginx：
+
+```nginx
+location ^~ /uploads/ {
+    add_header X-Content-Type-Options nosniff always;
+    add_header Content-Disposition "attachment" always;
+}
+```
 
 ## 快速使用
 
@@ -191,7 +200,7 @@ grep -R -n -E 'innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new
 - 已执行 `php think migrate:run`，`php think migrate:status` 显示全部为 `up`。
 - 已检查上传目录不会被 Web 服务器直接目录浏览。
 - 管理端与答卷端资源版本号已更新。
-- 注册方式、`PLATFORM_ADMIN_USERNAMES` 平台管理员账号与审计日志符合部署要求。
+- 注册方式、平台管理员账号与审计日志符合部署要求。
 
 ## 文档
 

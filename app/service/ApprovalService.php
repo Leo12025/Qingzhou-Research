@@ -139,7 +139,7 @@ final class ApprovalService
 
     private static function assertDecider(int $userId, int $teamId): void
     {
-        if (!AccessService::teamRoleAtLeast($userId, $teamId, 'editor')) {
+        if (!AccessService::teamRoleAtLeast($userId, $teamId, 'owner')) {
             throw ApiException::authForbidden();
         }
     }

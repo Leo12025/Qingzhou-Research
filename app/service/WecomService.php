@@ -13,7 +13,11 @@ final class WecomService
 
     public static function isEnabled(int $teamId): bool
     {
-        return AdvancedService::isEnabled($teamId);
+        if ($teamId <= 0) {
+            return false;
+        }
+
+        return (int) Db::table('teams')->where('id', $teamId)->value('wecom_enabled') === 1;
     }
 
     public static function assertEnabled(int $teamId): void

@@ -48,16 +48,18 @@ final class TenantService
         return [
             'can_manage' => true,
             'settings' => PlatformSettingsService::all(),
-            'users' => self::users(),
-            'teams' => self::teams(),
+            'users' => self::users($userId),
+            'teams' => self::teams($userId),
             'members' => self::members(),
         ];
     }
 
-    public static function users(): array
+    public static function users(int $actorId): array
     {
+        AccessService::assertPlatformAdmin($actorId);
+
         $rows = Db::table('users')
-            ->field('id,username,real_name,email,phone,status,last_login_at')
+            ->field('id,username,real_name,email,phone,status,is_platform_admin,last_login_at')
             ->order('id', 'asc')
             ->select()
             ->toArray();
@@ -65,6 +67,7 @@ final class TenantService
         return array_map(static function ($row): array {
             $data = is_array($row) ? $row : $row->toArray();
             $data['status'] = (int) ($data['status'] ?? 0);
+            $data['is_platform_admin'] = (int) ($data['is_platform_admin'] ?? 0) === 1;
             $names = Db::table('team_members')
                 ->join('teams', 'teams.id=team_members.team_id')
                 ->where('team_members.user_id', (int) $data['id'])
@@ -79,8 +82,10 @@ final class TenantService
         }, $rows);
     }
 
-    public static function teams(): array
+    public static function teams(int $actorId): array
     {
+        AccessService::assertPlatformAdmin($actorId);
+
         $rows = Db::table('teams')
             ->join('users', 'users.id=teams.owner_id', 'left')
             ->field('teams.id,teams.name,teams.owner_id,teams.advanced_enabled,teams.wecom_enabled,users.username AS owner_name')
@@ -91,7 +96,7 @@ final class TenantService
         return array_map(static function ($row): array {
             $data = is_array($row) ? $row : $row->toArray();
             $data['advanced_enabled'] = (int) ($data['advanced_enabled'] ?? 0) === 1;
-            $data['wecom_enabled'] = $data['advanced_enabled'];
+            $data['wecom_enabled'] = (int) ($data['wecom_enabled'] ?? 0) === 1;
             $data['member_count'] = (int) Db::table('team_members')
                 ->where('team_id', (int) $data['id'])
                 ->count();
@@ -150,6 +155,10 @@ final class TenantService
         }
         if ($status === 0 && $id === $actorId) {
             throw ApiException::validation('不能禁用当前账号');
+        }
+        if ($status === 0 && $id > 0 && AccessService::isPlatformAdmin($id)
+            && AccessService::activePlatformAdminCount() <= 1) {
+            throw ApiException::validation('至少需要保留一名启用的平台管理员');
         }
         self::assertUnique('users', 'username', $username, $id);
         if ($email !== '') {
@@ -228,11 +237,11 @@ final class TenantService
             throw ApiException::validation('团队所有者不存在', ['owner_id' => ['请选择已启用的用户']]);
         }
 
-        $advancedEnabled = self::boolOption(
-            $payload,
-            'advanced_enabled',
-            self::boolOption($payload, 'wecom_enabled', false)
-        ) ? 1 : 0;
+        $wecomEnabled = self::boolOption($payload, 'wecom_enabled', false) ? 1 : 0;
+        $advancedEnabled = self::boolOption($payload, 'advanced_enabled', false) ? 1 : 0;
+        if ($wecomEnabled === 1) {
+            $advancedEnabled = 1;
+        }
         $now = date('Y-m-d H:i:s');
         Db::startTrans();
         try {
@@ -240,7 +249,7 @@ final class TenantService
                 'name' => $name,
                 'owner_id' => $ownerId,
                 'advanced_enabled' => $advancedEnabled,
-                'wecom_enabled' => $advancedEnabled,
+                'wecom_enabled' => $wecomEnabled,
                 'created_at' => $now,
                 'updated_at' => $now,
             ]);
@@ -262,7 +271,7 @@ final class TenantService
             'id' => $teamId,
             'name' => $name,
             'advanced_enabled' => (bool) Db::table('teams')->where('id', $teamId)->value('advanced_enabled'),
-            'wecom_enabled' => (bool) Db::table('teams')->where('id', $teamId)->value('advanced_enabled'),
+            'wecom_enabled' => (bool) Db::table('teams')->where('id', $teamId)->value('wecom_enabled'),
         ];
     }
 
@@ -281,23 +290,37 @@ final class TenantService
         ];
         $detail = ['team_id' => $teamId, 'name' => $name];
         if (array_key_exists('advanced_enabled', $payload) || array_key_exists('wecom_enabled', $payload)) {
-            $key = array_key_exists('advanced_enabled', $payload) ? 'advanced_enabled' : 'wecom_enabled';
-            $advancedEnabled = self::boolOption($payload, $key, false) ? 1 : 0;
+            $current = Db::table('teams')
+                ->field('advanced_enabled,wecom_enabled')
+                ->where('id', $teamId)
+                ->find();
+            $advancedEnabled = array_key_exists('advanced_enabled', $payload)
+                ? (self::boolOption($payload, 'advanced_enabled', false) ? 1 : 0)
+                : (int) ($current['advanced_enabled'] ?? 0);
+            $wecomEnabled = array_key_exists('wecom_enabled', $payload)
+                ? (self::boolOption($payload, 'wecom_enabled', false) ? 1 : 0)
+                : (int) ($current['wecom_enabled'] ?? 0);
+            if ($wecomEnabled === 1) {
+                $advancedEnabled = 1;
+            }
             $updates['advanced_enabled'] = $advancedEnabled;
-            $updates['wecom_enabled'] = $advancedEnabled;
+            $updates['wecom_enabled'] = $wecomEnabled;
             $detail['advanced_enabled'] = (bool) $advancedEnabled;
-            $detail['wecom_enabled'] = (bool) $advancedEnabled;
+            $detail['wecom_enabled'] = (bool) $wecomEnabled;
         }
         Db::table('teams')->where('id', $teamId)->update($updates);
         self::audit($actorId, 'tenant_team_updated', $detail);
 
-        $advancedEnabled = (bool) Db::table('teams')->where('id', $teamId)->value('advanced_enabled');
+        $team = Db::table('teams')
+            ->field('advanced_enabled,wecom_enabled')
+            ->where('id', $teamId)
+            ->find();
 
         return [
             'id' => $teamId,
             'name' => $name,
-            'advanced_enabled' => $advancedEnabled,
-            'wecom_enabled' => $advancedEnabled,
+            'advanced_enabled' => (bool) ($team['advanced_enabled'] ?? 0),
+            'wecom_enabled' => (bool) ($team['wecom_enabled'] ?? 0),
         ];
     }
 

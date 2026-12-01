@@ -19,22 +19,20 @@ final class AccessService
     public static function isPlatformAdmin(int $userId): bool
     {
         $row = Db::table('users')
-            ->field('id,username,status')
+            ->field('id,status,is_platform_admin')
             ->where('id', $userId)
             ->where('status', 1)
             ->find();
-        if ($row === null) {
-            return false;
-        }
 
-        $username = strtolower(trim((string) $row['username']));
-        $configured = strtolower(trim((string) env('PLATFORM_ADMIN_USERNAMES', '')));
-        if ($username === '' || $configured === '') {
-            return false;
-        }
-        $admins = preg_split('/[\s,;]+/', $configured) ?: [];
+        return $row !== null && (int) ($row['is_platform_admin'] ?? 0) === 1;
+    }
 
-        return in_array($username, array_values(array_filter($admins)), true);
+    public static function activePlatformAdminCount(): int
+    {
+        return (int) Db::table('users')
+            ->where('status', 1)
+            ->where('is_platform_admin', 1)
+            ->count();
     }
 
     public static function assertPlatformAdmin(int $userId): void

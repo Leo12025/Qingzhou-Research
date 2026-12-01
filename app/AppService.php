@@ -17,6 +17,21 @@ class AppService extends Service
 
     public function boot()
     {
-        // 服务启动
+        $environment = strtolower(trim((string) env('APP_ENV', '')));
+        if (!in_array($environment, ['production', 'prod'], true)) {
+            return;
+        }
+
+        if (filter_var(env('APP_DEBUG', false), FILTER_VALIDATE_BOOLEAN)) {
+            throw new \RuntimeException('生产环境必须关闭 APP_DEBUG');
+        }
+
+        foreach (['JWT_SECRET', 'APP_KEY'] as $name) {
+            $value = trim((string) env($name, ''));
+            if (strlen($value) < 32
+                || preg_match('/(replace-with|changeme|example|local-dev|0123456789abcdef)/i', $value) === 1) {
+                throw new \RuntimeException($name . ' 仍为弱密钥或占位值，请先轮换');
+            }
+        }
     }
 }

@@ -107,7 +107,10 @@ Route::group('api/v1', function () {
         Route::post('messages/:id/send', 'api.v1.Wecom/send');
         Route::get('messages', 'api.v1.Wecom/messages');
         Route::post('messages', 'api.v1.Wecom/queueMessage');
-    })->middleware(\app\middleware\AdvancedFeature::class);
+    })->middleware([
+        \app\middleware\AdvancedFeature::class,
+        \app\middleware\WecomFeature::class,
+    ]);
     Route::get('trust/surveys/:id/chain', 'api.v1.Insight/chain')->middleware(\app\middleware\AdvancedFeature::class);
     Route::post('trust/surveys/:id/anchor', 'api.v1.Insight/anchor')->middleware(\app\middleware\AdvancedFeature::class);
     Route::get('ai/templates', 'api.v1.Insight/templates')->middleware(\app\middleware\AdvancedFeature::class);

@@ -27,7 +27,7 @@ final class TeamCenterService
                 'name' => (string) $team['name'],
                 'role' => AccessService::teamRole($userId, $teamId),
                 'advanced_enabled' => AdvancedService::isEnabled($teamId),
-                'wecom_enabled' => AdvancedService::isEnabled($teamId),
+                'wecom_enabled' => WecomService::isEnabled($teamId),
             ],
             'users' => self::users($teamId),
             'members' => self::members($teamId),
@@ -81,6 +81,9 @@ final class TeamCenterService
             : null;
         if ($id > 0 && ($existing === null || $membership === null)) {
             throw ApiException::validation('用户不属于当前团队');
+        }
+        if ($id > 0 && AccessService::isPlatformAdmin($id) && !AccessService::isPlatformAdmin($actorId)) {
+            throw ApiException::authForbidden();
         }
         $username = trim((string) ($payload['username'] ?? ($existing['username'] ?? '')));
         $realName = array_key_exists('real_name', $payload)

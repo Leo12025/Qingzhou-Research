@@ -32,7 +32,7 @@ final class OpenPlatform extends ApiController
 
     public function endpoints(): Response
     {
-        return $this->success(WebhookService::index($this->teamId()));
+        return $this->success(WebhookService::index($this->userId(), $this->teamId()));
     }
 
     public function saveEndpoint(int $id = 0): Response
@@ -52,6 +52,6 @@ final class OpenPlatform extends ApiController
 
     public function deliveries(): Response
     {
-        return $this->success(WebhookService::deliveries($this->teamId(), $this->request->param()));
+        return $this->success(WebhookService::deliveries($this->userId(), $this->teamId(), $this->request->param()));
     }
 }

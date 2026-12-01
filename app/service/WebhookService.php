@@ -16,8 +16,10 @@ final class WebhookService
         'answer.submitted',
     ];
 
-    public static function index(int $teamId): array
+    public static function index(int $userId, int $teamId): array
     {
+        AccessService::assertManager($userId, $teamId);
+
         $rows = Db::table('webhook_endpoints')
             ->where('team_id', $teamId)
             ->order('id', 'desc')
@@ -56,10 +58,7 @@ final class WebhookService
             throw ApiException::validation('端点名称不能为空', ['name' => ['不能为空']]);
         }
         $url = trim((string) ($payload['url'] ?? ''));
-        if (filter_var($url, FILTER_VALIDATE_URL) === false
-            || !in_array((string) parse_url($url, PHP_URL_SCHEME), ['http', 'https'], true)) {
-            throw ApiException::validation('Webhook URL 必须是合法的 http/https 地址', ['url' => ['地址无效']]);
-        }
+        self::assertSafeUrl($url);
         $events = self::normalizeEvents($payload['events'] ?? []);
         $status = isset($payload['status']) ? ((int) $payload['status'] === 1 ? 1 : 0) : 1;
         $secret = trim((string) ($payload['secret'] ?? ''));
@@ -110,8 +109,10 @@ final class WebhookService
         return ['id' => $id, 'status' => 0];
     }
 
-    public static function deliveries(int $teamId, array $query): array
+    public static function deliveries(int $userId, int $teamId, array $query): array
     {
+        AccessService::assertManager($userId, $teamId);
+
         $db = Db::table('webhook_deliveries')
             ->join('webhook_endpoints', 'webhook_endpoints.id=webhook_deliveries.endpoint_id')
             ->field(
@@ -269,8 +270,52 @@ final class WebhookService
         return $normalized;
     }
 
+    private static function assertSafeUrl(string $url): void
+    {
+        $parts = parse_url($url);
+        if (!is_array($parts) || !isset($parts['scheme'], $parts['host'])) {
+            throw ApiException::validation('Webhook URL 无效', ['url' => ['地址无效']]);
+        }
+
+        $scheme = strtolower((string) $parts['scheme']);
+        $production = in_array(strtolower(trim((string) env('APP_ENV', ''))), ['production', 'prod'], true);
+        if (!in_array($scheme, $production ? ['https'] : ['http', 'https'], true)) {
+            throw ApiException::validation('Webhook URL 必须使用 HTTPS', ['url' => ['生产环境仅支持 HTTPS']]);
+        }
+        if (isset($parts['user']) || isset($parts['pass'])) {
+            throw ApiException::validation('Webhook URL 不允许包含认证信息', ['url' => ['地址无效']]);
+        }
+
+        $port = (int) ($parts['port'] ?? ($scheme === 'https' ? 443 : 80));
+        if (!in_array($port, [80, 443], true)) {
+            throw ApiException::validation('Webhook URL 端口无效', ['url' => ['仅支持 80/443 端口']]);
+        }
+
+        $host = strtolower(trim((string) $parts['host']));
+        if ($host === '' || $host === 'localhost' || str_ends_with($host, '.localhost')
+            || in_array($host, ['metadata.google.internal', 'instance-data'], true)) {
+            throw ApiException::validation('Webhook URL 主机无效', ['url' => ['地址无效']]);
+        }
+
+        $ips = filter_var($host, FILTER_VALIDATE_IP) !== false
+            ? [$host]
+            : (gethostbynamel($host) ?: []);
+        if ($ips === []) {
+            throw ApiException::validation('Webhook URL 主机无法解析', ['url' => ['地址无效']]);
+        }
+        foreach ($ips as $ip) {
+            if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+                throw ApiException::validation('Webhook URL 不允许指向内网地址', ['url' => ['地址无效']]);
+            }
+        }
+    }
+
     private static function post(string $url, string $body, array $headers): array
     {
+        $failureMessage = static function (int $code): string {
+            return $code > 0 ? '目标返回 HTTP ' . $code : '请求失败';
+        };
+
         if (function_exists('curl_init')) {
             $handle = curl_init($url);
             if ($handle === false) {
@@ -280,23 +325,20 @@ final class WebhookService
                 CURLOPT_RETURNTRANSFER => true,
                 CURLOPT_TIMEOUT => 3,
                 CURLOPT_CONNECTTIMEOUT => 2,
+                CURLOPT_FOLLOWLOCATION => false,
                 CURLOPT_CUSTOMREQUEST => 'POST',
                 CURLOPT_POSTFIELDS => $body,
                 CURLOPT_HTTPHEADER => $headers,
             ]);
-            $response = curl_exec($handle);
-            $error = curl_error($handle);
+            curl_exec($handle);
             $code = (int) curl_getinfo($handle, CURLINFO_HTTP_CODE);
             if (PHP_VERSION_ID < 80000) {
                 curl_close($handle);
             }
-            if ($response === false) {
-                return ['failed', $code, $error !== '' ? $error : '请求失败'];
-            }
 
             return $code >= 200 && $code < 300
                 ? ['success', $code, null]
-                : ['failed', $code, mb_substr((string) $response, 0, 500)];
+                : ['failed', $code, $failureMessage($code)];
         }
 
         $context = stream_context_create([
@@ -306,24 +348,22 @@ final class WebhookService
                 'content' => $body,
                 'timeout' => 3,
                 'ignore_errors' => true,
+                'follow_location' => 0,
             ],
         ]);
-        $response = @file_get_contents($url, false, $context);
+        @file_get_contents($url, false, $context);
         $code = 0;
-        $headers = function_exists('http_get_last_response_headers')
+        $responseHeaders = function_exists('http_get_last_response_headers')
             ? http_get_last_response_headers()
             : [];
-        if (is_array($headers) && isset($headers[0])
-            && preg_match('/HTTP\/\S+\s+(\d+)/', (string) $headers[0], $matches) === 1) {
+        if (is_array($responseHeaders) && isset($responseHeaders[0])
+            && preg_match('/HTTP\/\S+\s+(\d+)/', (string) $responseHeaders[0], $matches) === 1) {
             $code = (int) $matches[1];
-        }
-        if ($response === false) {
-            return ['failed', $code, '请求失败'];
         }
 
         return $code >= 200 && $code < 300
             ? ['success', $code, null]
-            : ['failed', $code, mb_substr((string) $response, 0, 500)];
+            : ['failed', $code, $failureMessage($code)];
     }
 
     private static function appKey(): string

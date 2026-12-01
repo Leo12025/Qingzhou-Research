@@ -177,7 +177,7 @@ final class AuthService
                 'name' => (string) $team['name'],
                 'role' => (string) $team['role'],
                 'advanced_enabled' => AdvancedService::isEnabled((int) $team['id']),
-                'wecom_enabled' => AdvancedService::isEnabled((int) $team['id']),
+                'wecom_enabled' => WecomService::isEnabled((int) $team['id']),
             ],
             'teams' => $teams,
             'permissions' => self::permissions((string) $team['role']),

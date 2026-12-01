@@ -30,7 +30,6 @@ final class AttachmentService
         'xlsx' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         'csv' => 'text/csv',
         'xml' => 'application/xml',
-        'html' => 'text/html',
     ];
 
     private const EXTENSION_BY_MIME = [
@@ -46,7 +45,6 @@ final class AttachmentService
         'text/csv' => 'csv',
         'application/xml' => 'xml',
         'text/xml' => 'xml',
-        'text/html' => 'html',
     ];
 
     public static function sign(array $payload, int $teamId): array

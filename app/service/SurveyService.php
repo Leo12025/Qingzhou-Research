@@ -72,6 +72,9 @@ final class SurveyService
 
     public static function create(array $payload, int $userId, int $teamId): array
     {
+        if (!AccessService::teamRoleAtLeast($userId, $teamId, 'editor')) {
+            throw ApiException::authForbidden();
+        }
         $draft = DraftValidator::normalize($payload);
         self::assertExamFeature((string) $draft['type'], $teamId);
         self::assertExamQuestionsAllowed($draft, $teamId);
@@ -477,6 +480,9 @@ final class SurveyService
 
     public static function duplicate(int $surveyId, int $userId, int $teamId): array
     {
+        if (!AccessService::teamRoleAtLeast($userId, $teamId, 'editor')) {
+            throw ApiException::authForbidden();
+        }
         $survey = self::findSurvey($surveyId, $userId, $teamId);
         $draft = self::decode($survey['draft_json'] ?? null);
         $draft['title'] = ($draft['title'] ?? $survey['title']) . '（副本）';
