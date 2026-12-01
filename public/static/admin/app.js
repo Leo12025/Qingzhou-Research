@@ -8,6 +8,8 @@
     teams: 'wj.admin.teams'
   };
 
+  try { localStorage.removeItem(STORAGE.token); } catch (error) { /* 清理历史明文令牌 */ }
+
   var SURVEY_TYPES = [
     { value: 'survey', name: '问卷' },
     { value: 'form', name: '表单' },
@@ -54,7 +56,7 @@
   var modalRoot = document.getElementById('modalRoot');
 
   var state = {
-    token: localStorage.getItem(STORAGE.token) || '',
+    token: '',
     user: readJSON(STORAGE.user, null),
     team: readJSON(STORAGE.team, null),
     teams: readJSON(STORAGE.teams, []),
@@ -621,10 +623,7 @@
 
   function saveAuth(data) {
     var payload = data && typeof data === 'object' ? data : {};
-    if (payload.token) {
-      state.token = payload.token;
-      localStorage.setItem(STORAGE.token, payload.token);
-    }
+    state.token = 'cookie';
     if (payload.user) {
       state.user = payload.user;
       writeJSON(STORAGE.user, payload.user);
@@ -690,11 +689,9 @@
       }
     }
 
-    if (path.indexOf('/api/v1/') === 0 && state.token) {
-      headers.Authorization = 'Bearer ' + state.token;
-      if (state.team && state.team.id !== undefined && state.team.id !== null) {
-        headers['X-Team-Id'] = String(state.team.id);
-      }
+    if (path.indexOf('/api/v1/') === 0 && state.team
+      && state.team.id !== undefined && state.team.id !== null) {
+      headers['X-Team-Id'] = String(state.team.id);
     }
 
     if (path.indexOf('/api/v1/') === 0 && !opts.authRequest && method !== 'GET' && method !== 'HEAD') {
@@ -997,6 +994,17 @@
     if (state.insightsNavButton) state.insightsNavButton.style.display = visible ? '' : 'none';
   }
 
+  function probeAuth() {
+    return api('/api/v1/auth/me', { silentAuth: true }).then(function (me) {
+      if (!me || typeof me !== 'object' || !me.user) return false;
+      saveAuth(me);
+      if (Array.isArray(me.permissions)) state.permissions = me.permissions;
+      return true;
+    }).catch(function () {
+      return false;
+    });
+  }
+
   function ensureBootstrap() {
     if (state.booted) return Promise.resolve();
     var mePromise = api('/api/v1/auth/me').catch(function (error) {
@@ -1102,8 +1110,12 @@
     var logout = el('button', { class: 'button button--small button--ghost button--block', type: 'button', text: '退出登录' });
     logout.addEventListener('click', function () {
       confirmModal('退出登录', '确定要退出当前账号吗？', function () {
-        clearAuth();
-        navigate('#/overview');
+        api('/api/v1/auth/logout', { method: 'POST' }).catch(function () {
+          return null;
+        }).then(function () {
+          clearAuth();
+          navigate('#/overview');
+        });
       });
     });
     sidebar.appendChild(el('div', { class: 'sidebar-foot' },
@@ -6905,5 +6917,7 @@
   }
 
   window.addEventListener('hashchange', renderRoute);
-  renderRoute();
+  probeAuth().then(function () {
+    renderRoute();
+  });
 }());

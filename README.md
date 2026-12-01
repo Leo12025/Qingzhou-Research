@@ -106,12 +106,20 @@ APP_ENV = production
 
 平台管理员身份由 `users.is_platform_admin` 标识，迁移时按 `PLATFORM_ADMIN_USERNAMES` 初始化一次，之后在租户中心维护；团队 owner 无法修改平台管理员账号。
 
+管理端登录凭证通过 HttpOnly Cookie `wj_admin_token` 承载，前端不再将 JWT 写入 `localStorage`；退出登录会清除该 Cookie。
+
+答题会话令牌通过 HttpOnly Cookie `wj_answer_sessions` 按短链保存，接口路径不再携带令牌；前端仅保留答题缓存，不再持久化会话令牌。
+
 上传文件保存在 `public/uploads/`，附件访问通过签名 URL 控制；请勿将该目录直接开放为静态文件列表。生产环境应禁止 HTML 上传，并对上传目录强制下载与安全响应头，例如 Nginx：
 
 ```nginx
 location ^~ /uploads/ {
     add_header X-Content-Type-Options nosniff always;
     add_header Content-Disposition "attachment" always;
+}
+
+location ~* \.(js|css)$ {
+    add_header Cache-Control "public, max-age=31536000, immutable" always;
 }
 ```
 
@@ -190,7 +198,7 @@ php think migrate:status
 grep -R -n -E 'innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function' public/static
 ```
 
-前端静态资源通过 URL 查询串版本号缓存刷新；修改 `admin` 或 `answer` 的 JS/CSS 后，请同步更新对应 `index.html` 中的 `?v=`。
+前端静态资源使用自动版本号：`index.html` 中的 `?v=__ASSET_VERSION__` 由 `route/app.php` 根据同目录 `app.js` 与 `styles.css` 的内容哈希在响应时替换，无需手工修改版本号。页面 HTML 返回 `Cache-Control: no-cache`，JS/CSS 可长期缓存。
 
 ## 发布前检查清单
 

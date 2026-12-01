@@ -19,8 +19,28 @@ $renderStaticPage = static function (string $relativePath): Response {
         return Response::create('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>页面未就绪</title></head><body><p>页面资源尚未就绪，请稍后重试。</p></body></html>', 'html', 200);
     }
 
-    return Response::create($html, 'html', 200);
+    $directory = dirname($relativePath);
+    $assetDir = public_path() . 'static' . DIRECTORY_SEPARATOR
+        . str_replace('/', DIRECTORY_SEPARATOR, $directory) . DIRECTORY_SEPARATOR;
+    $versionParts = [];
+    foreach (['app.js', 'styles.css'] as $asset) {
+        $assetFile = $assetDir . $asset;
+        $versionParts[] = is_file($assetFile) ? (string) hash_file('crc32b', $assetFile) : 'none';
+    }
+    $html = str_replace('__ASSET_VERSION__', implode('-', $versionParts), $html);
+
+    return Response::create($html, 'html', 200)->header([
+        'Cache-Control' => 'no-cache',
+    ]);
 };
+
+Route::get('', static function () use ($renderStaticPage) {
+    return $renderStaticPage('home/index.html');
+});
+
+Route::get('home', static function () use ($renderStaticPage) {
+    return $renderStaticPage('home/index.html');
+});
 
 Route::get('admin', static function () use ($renderStaticPage) {
     return $renderStaticPage('admin/index.html');
@@ -59,6 +79,7 @@ Route::group('api/open/v1', function () {
 
 Route::group('api/v1', function () {
     Route::get('auth/me', 'api.v1.Auth/me');
+    Route::post('auth/logout', 'api.v1.Auth/logout');
     Route::put('tenant/settings', 'api.v1.Tenant/saveSettings');
     Route::get('tenant/users', 'api.v1.Tenant/users');
     Route::post('tenant/users', 'api.v1.Tenant/saveUser');
@@ -177,6 +198,17 @@ Route::group('api/s', function () {
     Route::get('links/:hash', 'api.s.Link/show');
     Route::post('links/:hash/sessions', 'api.s.Link/createSession');
     Route::post('links/:hash/query', 'api.s.Query/search');
+
+    Route::get('session/questions', 'api.s.Session/questions');
+    Route::get('session/answers', 'api.s.Session/answers');
+    Route::put('session/answers', 'api.s.Session/saveAnswers');
+    Route::post('session/submit', 'api.s.Session/submit');
+    Route::get('session/result', 'api.s.Session/result');
+    Route::post('session/events', 'api.s.ExamEvent/record');
+    Route::post('session/uploads/sign', 'api.s.Session/uploadSign');
+    Route::post('session/uploads/callback', 'api.s.Session/uploadCallback');
+    Route::get('session/attachments/:id/signed-url', 'api.s.Session/attachmentSignedUrl');
+
     Route::post('sessions/:token/uploads/sign', 'api.s.Session/uploadSign');
     Route::post('sessions/:token/uploads/callback', 'api.s.Session/uploadCallback');
     Route::get('sessions/:token/attachments/:id/signed-url', 'api.s.Session/attachmentSignedUrl');

@@ -15,11 +15,14 @@ class Authenticate
     public function handle(Request $request, Closure $next)
     {
         $authorization = trim((string) $request->header('Authorization', ''));
-        if (!str_starts_with($authorization, 'Bearer ')) {
+        if (str_starts_with($authorization, 'Bearer ')) {
+            $token = trim(substr($authorization, 7));
+        } else {
+            $token = trim((string) $request->cookie('wj_admin_token', ''));
+        }
+        if ($token === '') {
             throw ApiException::authRequired();
         }
-
-        $token = trim(substr($authorization, 7));
         $secret = (string) env('JWT_SECRET', 'change-me');
         $algorithm = (string) env('JWT_ALG', 'HS256');
         $claims = JwtService::parse($token, $secret, $algorithm);

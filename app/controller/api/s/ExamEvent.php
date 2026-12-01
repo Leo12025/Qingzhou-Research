@@ -10,11 +10,11 @@ use think\Response;
 
 class ExamEvent extends ApiController
 {
-    public function record(string $token): Response
+    public function record(string $token = ''): Response
     {
         $type = trim((string) $this->request->param('type', ''));
         $eventId = trim((string) $this->request->param('event_id', ''));
 
-        return $this->success(ExamService::recordEvent($token, $type, $eventId));
+        return $this->success(ExamService::recordEvent($this->answerSessionToken($token), $type, $eventId));
     }
 }

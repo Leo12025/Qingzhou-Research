@@ -29,12 +29,22 @@ class Auth extends ApiController
 
     public function register(): Response
     {
-        return $this->success(AuthService::register($this->request->param()), '注册成功', 201);
+        $data = AuthService::register($this->request->param());
+        $this->issueAdminTokenCookie((string) ($data['token'] ?? ''));
+        return $this->success($data, '注册成功', 201);
     }
 
     public function login(): Response
     {
-        return $this->success(AuthService::login($this->request->param()), '登录成功');
+        $data = AuthService::login($this->request->param());
+        $this->issueAdminTokenCookie((string) ($data['token'] ?? ''));
+        return $this->success($data, '登录成功');
+    }
+
+    public function logout(): Response
+    {
+        $this->clearAdminTokenCookie();
+        return $this->success(['logged_out' => true]);
     }
 
     public function me(): Response

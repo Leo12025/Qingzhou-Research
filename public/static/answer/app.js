@@ -159,7 +159,7 @@
         node.setAttribute('data-attachment-id', attachmentId);
         if (!src && state.sessionToken) {
           node.classList.add('rich-image--pending');
-          api('/api/s/sessions/' + encodeURIComponent(state.sessionToken) + '/attachments/'
+          api('/api/s/session/attachments/'
             + encodeURIComponent(attachmentId) + '/signed-url').then(function (data) {
             if (!node.parentNode || !data || !safeImageSrc(data.url)) return;
             node.setAttribute('src', data.url);
@@ -312,6 +312,7 @@
       body = JSON.stringify(body);
     }
     if (opts.idempotencyKey) headers['Idempotency-Key'] = opts.idempotencyKey;
+    if (shareHash) headers['X-Share-Hash'] = shareHash;
 
     return fetch(path, { method: method, headers: headers, body: body, credentials: 'same-origin' })
       .then(function (response) {
@@ -338,6 +339,7 @@
       xhr.open('POST', path, true);
       xhr.withCredentials = true;
       xhr.setRequestHeader('Accept', 'application/json');
+      if (shareHash) xhr.setRequestHeader('X-Share-Hash', shareHash);
       if (xhr.upload && typeof xhr.upload.addEventListener === 'function') {
         xhr.upload.addEventListener('progress', function (event) {
           if (typeof onProgress !== 'function' || !event.lengthComputable || !event.total) return;
@@ -590,6 +592,7 @@
       renderBlock('链接无效', '请在正确的问卷链接中打开本页。');
       return;
     }
+    removeStored('session');
     renderLoading('正在加载问卷信息…');
     loadLink().then(function (link) {
       state.link = link;
@@ -600,16 +603,10 @@
         renderQueryHome(link);
         return;
       }
-      var savedToken = getStored('session', '');
-      if (savedToken) {
-        state.sessionToken = savedToken;
-        return resumeSession(savedToken).catch(function () {
-          removeStored('session');
-          state.sessionToken = '';
-          return startSession();
-        });
-      }
-      return startSession();
+      return resumeSession().catch(function () {
+        state.sessionToken = '';
+        return startSession();
+      });
     }).catch(function (error) {
       renderBlock('无法打开问卷', errorMessage(error), '重新加载', function () { window.location.reload(); });
       toast(errorMessage(error), 'error');
@@ -644,7 +641,7 @@
     state.cheatCount += 1;
     updateCheatCount();
     toast(message, 'warning');
-    api('/api/s/sessions/' + encodeURIComponent(state.sessionToken) + '/events', {
+    api('/api/s/session/events', {
       method: 'POST',
       body: { type: type, event_id: eventId }
     }).then(function (data) {
@@ -777,26 +774,27 @@
     return api('/api/s/links/' + encodeURIComponent(shareHash) + '/sessions', {
       method: 'POST',
       body: body
-    }).then(function (data) {
-      var token = toText(data && (data.session_token || data.token));
-      if (!token) throw new ApiError(200, null, '会话创建失败：未返回会话令牌');
-      state.sessionToken = token;
-      setStored('session', token);
-      return loadQuestions(token);
+    }).then(function () {
+      state.sessionToken = 'cookie';
+      return loadQuestions();
     }).then(function () {
       return true;
     });
   }
 
-  function resumeSession(token) {
-    return checkResult(token).then(function (submitted) {
-      if (submitted) return true;
-      return loadQuestions(token);
+  function resumeSession() {
+    return checkResult().then(function (submitted) {
+      if (submitted) {
+        state.sessionToken = 'cookie';
+        return true;
+      }
+      state.sessionToken = 'cookie';
+      return loadQuestions();
     });
   }
 
-  function checkResult(token) {
-    return api('/api/s/sessions/' + encodeURIComponent(token) + '/result').then(function (result) {
+  function checkResult() {
+    return api('/api/s/session/result').then(function (result) {
       renderSuccess(result || {});
       return true;
     }).catch(function () {
@@ -804,12 +802,12 @@
     });
   }
 
-  function loadQuestions(token) {
+  function loadQuestions() {
     renderLoading('正在加载题目…');
     state.visibleMap = {};
     state.hiddenMap = {};
     state.hasVisibilityMap = false;
-    return api('/api/s/sessions/' + encodeURIComponent(token) + '/questions').then(function (data) {
+    return api('/api/s/session/questions').then(function (data) {
       var payload = data || {};
       state.exam = payload.exam && typeof payload.exam === 'object' ? payload.exam : null;
       state.examExpired = false;
@@ -822,7 +820,7 @@
       });
       applyVisibilityPayload(payload);
       renderForm();
-      return loadDraftAnswers(token);
+      return loadDraftAnswers();
     });
   }
 
@@ -1050,7 +1048,7 @@
       toast('图片暂时无法预览', 'warning');
       return;
     }
-    api('/api/s/sessions/' + encodeURIComponent(state.sessionToken) + '/attachments/'
+    api('/api/s/session/attachments/'
       + encodeURIComponent(id) + '/signed-url').then(function (data) {
       show(data && data.url ? data.url : '');
     }).catch(function (error) { toast(errorMessage(error), 'error'); });
@@ -1081,7 +1079,7 @@
       retryButton.style.display = 'none';
       statusNode.textContent = '正在申请上传凭证…';
       setProgress(0);
-      return api('/api/s/sessions/' + encodeURIComponent(state.sessionToken) + '/uploads/sign', {
+      return api('/api/s/session/uploads/sign', {
         method: 'POST',
         body: {
           question_code: opts.code,
@@ -1097,7 +1095,7 @@
         form.append('token', toText(credential.token));
         form.append('question_code', toText(opts.code));
         form.append('file', file, file.name);
-        var uploadUrl = credential.upload_url || ('/api/s/sessions/' + encodeURIComponent(state.sessionToken) + '/uploads/callback');
+        var uploadUrl = credential.upload_url || ('/api/s/session/uploads/callback');
         return apiUpload(uploadUrl, form, setProgress);
       }).then(function (result) {
         if (!result || !result.id || !result.url) throw new Error('上传结果无效');
@@ -1623,7 +1621,7 @@
 
   function persistLocal() {
     if (!state.sessionToken) return;
-    setStored('answers.' + state.sessionToken, answerArray());
+    setStored('answers.' + shareHash, answerArray());
   }
 
   function scheduleAutosave() {
@@ -1636,7 +1634,7 @@
   function saveDraft() {
     if (!state.sessionToken || state.submitting) return;
     var answers = answerArray();
-    api('/api/s/sessions/' + encodeURIComponent(state.sessionToken) + '/answers', {
+    api('/api/s/session/answers', {
       method: 'PUT',
       body: { answers: answers }
     }).then(function (data) {
@@ -1654,11 +1652,11 @@
     });
   }
 
-  function loadDraftAnswers(token) {
+  function loadDraftAnswers() {
     var merged = {};
-    var local = getStored('answers.' + token, []);
+    var local = getStored('answers.' + shareHash, []);
     if (Array.isArray(local)) local.forEach(function (item) { addToAnswerMap(merged, item); });
-    return api('/api/s/sessions/' + encodeURIComponent(token) + '/answers').then(function (data) {
+    return api('/api/s/session/answers').then(function (data) {
       var server = Array.isArray(data) ? data : (data && (data.answers || data.items)) || [];
       if (Array.isArray(server)) server.forEach(function (item) { addToAnswerMap(merged, item); });
       state.answers = merged;
@@ -1756,10 +1754,10 @@
 
   function getIdempotencyKey() {
     if (!state.sessionToken) return uuid();
-    var key = getStored('idem.' + state.sessionToken, '');
+    var key = getStored('idem.' + shareHash, '');
     if (!key) {
       key = uuid();
-      setStored('idem.' + state.sessionToken, key);
+      setStored('idem.' + shareHash, key);
     }
     return toText(key);
   }
@@ -1855,12 +1853,12 @@
     var answers = answerArray();
     window.clearTimeout(state.saveTimer);
     if (state.saveStatus) state.saveStatus.textContent = '正在保存答案…';
-    api('/api/s/sessions/' + encodeURIComponent(state.sessionToken) + '/answers', {
+    api('/api/s/session/answers', {
       method: 'PUT',
       body: { answers: answers }
     }).then(function () {
       if (state.saveStatus) state.saveStatus.textContent = '正在提交答卷…';
-      return api('/api/s/sessions/' + encodeURIComponent(state.sessionToken) + '/submit', {
+      return api('/api/s/session/submit', {
         method: 'POST',
         body: { answers: answers },
         idempotencyKey: getIdempotencyKey()
@@ -1871,7 +1869,7 @@
       if (error.status === 422) {
         applyValidationErrors(error.errors);
       } else if (error.status === 409) {
-        api('/api/s/sessions/' + encodeURIComponent(state.sessionToken) + '/result')
+        api('/api/s/session/result')
           .then(function (result) { renderSuccess(result || {}); })
           .catch(function () { toast(errorMessage(error), 'warning'); });
       } else {
@@ -1890,7 +1888,7 @@
     var exam = result.exam && typeof result.exam === 'object' ? result.exam : null;
     var hasScore = result.score !== undefined && result.score !== null;
     if (!hasScore || exam) {
-      return api('/api/s/sessions/' + encodeURIComponent(state.sessionToken) + '/result')
+      return api('/api/s/session/result')
         .then(function (fullResult) { renderSuccess(fullResult || result); })
         .catch(function () { renderSuccess(result); });
     }

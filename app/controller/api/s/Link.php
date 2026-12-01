@@ -28,6 +28,7 @@ class Link extends ApiController
             'trusted_identity' => $credential['identity'],
         ];
         $session = AnswerService::createSession($hash, $this->request->param(), $context);
+        $this->rememberAnswerSession($hash, (string) ($session['session_token'] ?? ''));
 
         if (!headers_sent()) {
             setcookie(ExamService::DEVICE_COOKIE, $credential['token'], [
