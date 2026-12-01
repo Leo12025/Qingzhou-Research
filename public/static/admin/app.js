@@ -12,8 +12,17 @@
     { value: 'survey', name: '问卷' },
     { value: 'form', name: '表单' },
     { value: 'exam', name: '考试' },
-    { value: 'vote', name: '投票' }
+    { value: 'vote', name: '投票' },
+    { value: 'query', name: '查询' }
   ];
+
+  var EXAM_QUESTION_TYPES = {
+    true_false: 1,
+    blank_fill: 1,
+    essay: 1,
+    exam_file: 1,
+    calculation: 1
+  };
 
   var FALLBACK_QUESTION_TYPES = [
     { type: 'single_choice', name: '单选题', priority: 'P0', answer: true },
@@ -56,7 +65,14 @@
     editor: null,
     surveyFilters: { status: '', type: '', keyword: '', page: 1, per_page: 20 },
     approvalStatus: 'pending',
-    responsePages: {}
+    boardDays: 14,
+    openPlatformTab: 'tokens',
+    wecomTab: 'config',
+    wecomNavButton: null,
+    gradingNavButton: null,
+    insightsTab: 'chain',
+    responsePages: {},
+    responseFilters: {}
   };
 
   function readJSON(key, fallback) {
@@ -84,6 +100,13 @@
   function number(value, fallback) {
     var parsed = Number(value);
     return isFinite(parsed) ? parsed : (fallback || 0);
+  }
+
+  function firstDefined() {
+    for (var i = 0; i < arguments.length; i += 1) {
+      if (arguments[i] !== undefined && arguments[i] !== null) return arguments[i];
+    }
+    return undefined;
   }
 
   function clone(value) {
@@ -348,6 +371,112 @@
           throw error;
         });
       }
+    });
+  }
+
+  function spreadsheetMime(name, fallback) {
+    var lower = toText(name).toLowerCase();
+    if (/\.csv$/.test(lower)) return 'text/csv';
+    if (/\.xlsx$/.test(lower)) return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    return toText(fallback) || 'application/octet-stream';
+  }
+
+  function openQueryImport(surveyId) {
+    var errorNode = el('div', { class: 'form-error' });
+    var fileInput = el('input', {
+      class: 'input',
+      type: 'file',
+      accept: '.csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    });
+    var body = el('div', { class: 'modal-form' },
+      el('p', { class: 'field-hint', text: '支持 CSV 与 XLSX，首行为列名；XLSX 单元格图片会自动展示。单文件不超过 10MB。' }),
+      el('div', { class: 'field' }, el('label', { text: '选择表格' }), fileInput),
+      errorNode
+    );
+    openModal({
+      title: '导入查询数据',
+      body: body,
+      confirmText: '导入',
+      onConfirm: function () {
+        clear(errorNode);
+        var file = fileInput.files && fileInput.files[0] ? fileInput.files[0] : null;
+        if (!file) {
+          errorNode.appendChild(el('div', { class: 'form-error', text: '请选择表格文件' }));
+          return false;
+        }
+        var lower = toText(file.name).toLowerCase();
+        if (!/\.csv$/.test(lower) && !/\.xlsx$/.test(lower)) {
+          errorNode.appendChild(el('div', { class: 'form-error', text: '仅支持 CSV 或 XLSX' }));
+          return false;
+        }
+        if (number(file.size, 0) > 10 * 1024 * 1024) {
+          errorNode.appendChild(el('div', { class: 'form-error', text: '文件超过 10MB' }));
+          return false;
+        }
+        var mime = spreadsheetMime(file.name, file.type);
+        return api('/api/v1/uploads/sign', {
+          method: 'POST',
+          body: {
+            owner_type: 'survey',
+            owner_id: surveyId,
+            original_name: file.name,
+            mime_type: mime,
+            size: file.size
+          }
+        }).then(function (sign) {
+          var form = new FormData();
+          form.append('key', toText(sign.key));
+          form.append('token', toText(sign.token));
+          form.append('file', file, file.name);
+          return api('/api/v1/uploads/callback', { method: 'POST', body: form });
+        }).then(function (result) {
+          return api('/api/v1/surveys/' + surveyId + '/query/import', {
+            method: 'POST',
+            body: { attachment_id: result.id }
+          });
+        }).then(function (data) {
+          toast('已导入 ' + number(data.count, 0) + ' 行数据', 'success');
+          renderRoute();
+          return true;
+        });
+      }
+    });
+  }
+
+  function openQueryConfig(surveyId) {
+    return api('/api/v1/surveys/' + surveyId + '/query/config').then(function (config) {
+      var errorNode = el('div', { class: 'form-error' });
+      var textarea = el('textarea', { class: 'input', rows: '16' });
+      textarea.value = JSON.stringify(config || {}, null, 2);
+      var body = el('div', { class: 'modal-form' },
+        el('p', { class: 'field-hint', text: '配置关键字列、隐藏条件、默认条件、渠道规则与展示列。' }),
+        textarea,
+        errorNode
+      );
+      openModal({
+        title: '查询规则配置',
+        wide: true,
+        body: body,
+        confirmText: '保存',
+        onConfirm: function () {
+          clear(errorNode);
+          var parsed = null;
+          try {
+            parsed = JSON.parse(textarea.value);
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('配置必须是对象');
+          } catch (error) {
+            errorNode.appendChild(el('div', { class: 'form-error', text: 'JSON 格式错误：' + errorMessage(error) }));
+            return false;
+          }
+          return api('/api/v1/surveys/' + surveyId + '/query/config', {
+            method: 'PUT',
+            body: parsed
+          }).then(function () {
+            toast('查询规则已保存', 'success');
+            return true;
+          });
+        }
+      });
     });
   }
 
@@ -746,12 +875,27 @@
   }
 
   function statusText(status) {
-    var map = { draft: '草稿', pending: '待审批', collecting: '收集中', paused: '已暂停', closed: '已结束' };
+    var map = { draft: '草稿', pending: '待审批', approved: '已通过', rejected: '已驳回', withdrawn: '已撤回', collecting: '收集中', paused: '已暂停', closed: '已结束' };
     return map[status] || toText(status) || '未知';
   }
 
   function statusBadge(status) {
     return el('span', { class: 'badge badge--' + (status || 'draft'), text: statusText(status) });
+  }
+
+  function isAdvancedTeam(team) {
+    if (!team) return false;
+    if (typeof team.advanced_enabled !== 'undefined' && team.advanced_enabled !== null) {
+      return team.advanced_enabled === true || team.advanced_enabled === 1;
+    }
+    return team.wecom_enabled === true || team.wecom_enabled === 1;
+  }
+
+  function availableSurveyTypes() {
+    if (isAdvancedTeam(state.team)) return SURVEY_TYPES.slice();
+    return SURVEY_TYPES.filter(function (item) {
+      return item.value !== 'exam' || !!(state.editor && state.editor.draft && state.editor.draft.type === 'exam');
+    });
   }
 
   function surveyTypeText(type) {
@@ -824,14 +968,31 @@
     var raw = window.location.hash.replace(/^#\/?/, '');
     var parts = raw.split('/').filter(function (part) { return part !== ''; });
     if (!parts.length || parts[0] === 'overview') return { key: 'overview', title: '概览' };
+    if (parts[0] === 'board') return { key: 'board', title: '数据大屏' };
     if (parts[0] === 'surveys') return { key: 'surveys', title: '问卷管理' };
     if (parts[0] === 'approvals') return { key: 'approvals', title: '审批中心' };
+    if (parts[0] === 'open-platform') return { key: 'open-platform', title: '开放平台' };
+    if (parts[0] === 'wecom') return { key: 'wecom', title: '企微投放' };
+    if (parts[0] === 'insights') return { key: 'insights', title: '可信与AI' };
     if (parts[0] === 'grading') return { key: 'grading', id: parts[1] || '', title: '阅卷中心' };
     if (parts[0] === 'templates') return { key: 'templates', title: '模板中心' };
+    if (parts[0] === 'tenant') return { key: 'tenant', title: '租户中心' };
+    if (parts[0] === 'team-center') return { key: 'team-center', title: '团队中心' };
     if (parts[0] === 'survey' && parts[2] === 'edit') return { key: 'edit', id: parts[1], title: '编辑问卷' };
     if (parts[0] === 'survey' && parts[2] === 'stats') return { key: 'stats', id: parts[1], title: '问卷统计' };
     if (parts[0] === 'survey' && parts[2] === 'channels') return { key: 'channels', id: parts[1], title: '渠道与分享' };
     return { key: 'overview', title: '概览' };
+  }
+
+  function syncTenantNav() {
+    if (!state.tenantNavButton) return;
+    state.tenantNavButton.style.display = state.user && state.user.is_platform_admin === true ? '' : 'none';
+  }
+
+  function syncAdvancedNav() {
+    var visible = isAdvancedTeam(state.team);
+    if (state.wecomNavButton) state.wecomNavButton.style.display = visible ? '' : 'none';
+    if (state.gradingNavButton) state.gradingNavButton.style.display = visible ? '' : 'none';
   }
 
   function ensureBootstrap() {
@@ -852,10 +1013,15 @@
         if (me.team) authData.team = me.team;
         if (me.teams) authData.teams = me.teams;
         if (Object.keys(authData).length) saveAuth(authData);
+        syncTenantNav();
+        syncAdvancedNav();
         if (Array.isArray(me.permissions)) state.permissions = me.permissions;
       }
       var types = results[1];
       state.questionTypes = normalizeQuestionTypes(types);
+      if (!isAdvancedTeam(state.team)) {
+        state.questionTypes = state.questionTypes.filter(function (item) { return !EXAM_QUESTION_TYPES[item.type]; });
+      }
       state.booted = true;
     });
   }
@@ -883,23 +1049,46 @@
     var content = el('div', { class: 'content' + (route.key === 'edit' ? ' content--wide' : '') });
 
     sidebar.appendChild(el('div', { class: 'sidebar-brand' }, brandMark(), el('span', { text: '轻舟调研' })));
-    sidebar.appendChild(el('div', { class: 'sidebar-group-label', text: '工作台' }));
-    var nav = el('nav', { class: 'side-nav' });
-    [
-      { key: 'overview', hash: '#/overview', label: '数据概览' },
-      { key: 'surveys', hash: '#/surveys', label: '问卷管理' },
-      { key: 'approvals', hash: '#/approvals', label: '审批中心' },
-      { key: 'grading', hash: '#/grading', label: '阅卷中心' },
-      { key: 'templates', hash: '#/templates', label: '模板中心' }
-    ].forEach(function (item) {
-      var link = el('button', {
-        type: 'button',
-        class: 'side-link' + (route.key === item.key ? ' is-active' : ''),
-        onclick: function () { navigate(item.hash); }
-      }, el('span', { class: 'dot' }), el('span', { text: item.label }));
-      nav.appendChild(link);
+    var showTenantNav = !!(state.user && state.user.is_platform_admin === true);
+    var showAdvancedNav = isAdvancedTeam(state.team);
+    var navGroups = [
+      { label: '工作台', items: [
+        { key: 'overview', hash: '#/overview', label: '数据概览' },
+        { key: 'board', hash: '#/board', label: '数据大屏' }
+      ] },
+      { label: '内容管理', items: [
+        { key: 'surveys', hash: '#/surveys', label: '问卷管理' },
+        { key: 'templates', hash: '#/templates', label: '模板中心' }
+      ] },
+      { label: '协作发布', items: [
+        { key: 'approvals', hash: '#/approvals', label: '审批中心' },
+        { key: 'grading', hash: '#/grading', label: '阅卷中心' },
+        { key: 'wecom', hash: '#/wecom', label: '企微投放' }
+      ] },
+      { label: '平台管理', items: [
+        { key: 'open-platform', hash: '#/open-platform', label: '开放平台' },
+        { key: 'insights', hash: '#/insights', label: '可信与AI' },
+        { key: 'team-center', hash: '#/team-center', label: '团队中心' },
+        { key: 'tenant', hash: '#/tenant', label: '租户中心' }
+      ] }
+    ];
+    navGroups.forEach(function (group) {
+      sidebar.appendChild(el('div', { class: 'sidebar-group-label', text: group.label }));
+      var nav = el('nav', { class: 'side-nav' });
+      group.items.forEach(function (item) {
+        var link = el('button', {
+          type: 'button',
+          class: 'side-link' + (route.key === item.key ? ' is-active' : ''),
+          style: { display: (item.key === 'tenant' && !showTenantNav) || ((item.key === 'wecom' || item.key === 'grading') && !showAdvancedNav) ? 'none' : '' },
+          onclick: function () { navigate(item.hash); }
+        }, el('span', { class: 'dot' }), el('span', { text: item.label }));
+        if (item.key === 'tenant') state.tenantNavButton = link;
+        if (item.key === 'wecom') state.wecomNavButton = link;
+        if (item.key === 'grading') state.gradingNavButton = link;
+        nav.appendChild(link);
+      });
+      sidebar.appendChild(nav);
     });
-    sidebar.appendChild(nav);
 
     var user = state.user || {};
     var userName = toText(user.real_name || user.username || user.name) || '管理员';
@@ -965,13 +1154,19 @@
       if (serial !== state.routeSerial) return;
       clear(content);
       if (route.key === 'overview') renderOverview(content, serial);
+      else if (route.key === 'board') renderBoard(content, serial);
       else if (route.key === 'surveys') renderSurveys(content, serial);
       else if (route.key === 'edit') renderEditor(content, route.id, serial);
       else if (route.key === 'stats') renderStats(content, route.id, serial);
       else if (route.key === 'channels') renderChannels(content, route.id, serial);
       else if (route.key === 'approvals') renderApprovals(content, serial);
+      else if (route.key === 'open-platform') renderOpenPlatform(content, serial);
+      else if (route.key === 'wecom') renderWecom(content, serial);
+      else if (route.key === 'insights') renderInsights(content, serial);
       else if (route.key === 'grading') renderGrading(content, route.id, serial);
       else if (route.key === 'templates') renderTemplates(content, serial);
+      else if (route.key === 'tenant') renderTenant(content, serial);
+      else if (route.key === 'team-center') renderTeamCenter(content, serial);
     }).catch(function (error) {
       if (serial !== state.routeSerial) return;
       clear(content);
@@ -982,6 +1177,10 @@
   function renderAuth() {
     clear(app);
     var mode = 'login';
+    var registrationMode = 'open';
+    var invitedTeam = null;
+    var tokenValue = '';
+    try { tokenValue = new URLSearchParams(window.location.search).get('register_token') || ''; } catch (error) { tokenValue = ''; }
     var wrap = el('div', { class: 'auth-wrap' });
     var aside = el('div', { class: 'auth-aside' },
       el('div', { class: 'auth-brand' }, brandMark(), el('span', { text: '轻舟调研' })),
@@ -1006,6 +1205,8 @@
     tabs.appendChild(registerTab);
 
     function draw() {
+      if (registrationMode === 'closed' && mode === 'register') mode = 'login';
+      registerTab.style.display = registrationMode === 'closed' ? 'none' : '';
       loginTab.className = 'auth-tab' + (mode === 'login' ? ' is-active' : '');
       registerTab.className = 'auth-tab' + (mode === 'register' ? ' is-active' : '');
       clear(formHost);
@@ -1013,12 +1214,29 @@
       var form = el('form', { class: 'auth-form' });
       var username = el('input', { class: 'input', type: 'text', autocomplete: 'username', placeholder: '请输入用户名' });
       var password = el('input', { class: 'input', type: 'password', autocomplete: mode === 'login' ? 'current-password' : 'new-password', placeholder: '请输入密码' });
+      var registrationToken = null;
       form.appendChild(el('div', { class: 'field' }, el('label', { text: '用户名' }), username));
       if (mode === 'register') {
         var realName = el('input', { class: 'input', type: 'text', placeholder: '选填，例如：张三' });
-        var teamName = el('input', { class: 'input', type: 'text', placeholder: '选填，例如：市场研究组' });
+        var teamName = null;
         form.appendChild(el('div', { class: 'field' }, el('label', { text: '姓名' }), realName));
-        form.appendChild(el('div', { class: 'field' }, el('label', { text: '团队名称' }), teamName));
+        if (invitedTeam && (registrationMode === 'invite' || registrationMode === 'link')) {
+          form.appendChild(el('div', { class: 'field' },
+            el('label', { text: '将加入团队' }),
+            el('input', { class: 'input', type: 'text', value: toText(invitedTeam.name), disabled: true })
+          ));
+        } else {
+          teamName = el('input', { class: 'input', type: 'text', placeholder: '选填，例如：市场研究组' });
+          form.appendChild(el('div', { class: 'field' }, el('label', { text: '团队名称' }), teamName));
+        }
+        if (registrationMode === 'invite' || registrationMode === 'link') {
+          registrationToken = el('input', { class: 'input', type: 'text', value: tokenValue, placeholder: registrationMode === 'invite' ? '请输入邀请码' : '请输入注册链接令牌' });
+          registrationToken.addEventListener('change', function () { tokenValue = registrationToken.value.trim(); loadRegistrationConfig(); });
+          form.appendChild(el('div', { class: 'field' },
+            el('label', { text: registrationMode === 'invite' ? '邀请码' : '注册链接令牌' }),
+            registrationToken
+          ));
+        }
       }
       form.appendChild(el('div', { class: 'field' }, el('label', { text: '密码' }), password));
       form.appendChild(errorNode);
@@ -1031,7 +1249,8 @@
         var payload = { username: username.value.trim(), password: password.value };
         if (mode === 'register') {
           payload.real_name = realName.value.trim();
-          payload.team_name = teamName.value.trim();
+          if (teamName) payload.team_name = teamName.value.trim();
+          if (registrationToken) payload.registration_token = registrationToken.value.trim();
         }
         if (!payload.username || !payload.password) {
           errorNode.appendChild(el('div', { class: 'form-error', text: '用户名和密码不能为空' }));
@@ -1067,8 +1286,22 @@
     card.appendChild(el('div', { class: 'auth-foot', text: '本平台仅用于内部调研与数据收集' }));
     wrap.appendChild(aside);
     wrap.appendChild(el('div', { class: 'auth-main' }, card));
-    draw();
     app.appendChild(wrap);
+    function loadRegistrationConfig() {
+      var query = tokenValue ? '?registration_token=' + encodeURIComponent(tokenValue) : '';
+      return api('/api/v1/auth/registration-config' + query, { authRequest: true }).then(function (data) {
+        registrationMode = toText(data && data.mode) || 'open';
+        invitedTeam = data && data.team && typeof data.team === 'object' ? data.team : null;
+        if (registrationMode === 'closed') mode = 'login';
+        draw();
+      }).catch(function () {
+        invitedTeam = null;
+        draw();
+      });
+    }
+
+    formHost.appendChild(loadingNode('正在读取注册配置…'));
+    loadRegistrationConfig();
   }
 
   function renderOverview(content, serial) {
@@ -1151,6 +1384,133 @@
     return chart;
   }
 
+  function renderBoard(content, serial) {
+    var toolbar = el('div', { class: 'toolbar' });
+    var days = el('select', { class: 'select' });
+    [[7, '最近 7 天'], [14, '最近 14 天'], [30, '最近 30 天']].forEach(function (pair) {
+      var option = el('option', { value: String(pair[0]), text: pair[1] });
+      if (Number(state.boardDays) === pair[0]) option.selected = true;
+      days.appendChild(option);
+    });
+    days.addEventListener('change', function () {
+      state.boardDays = Number(days.value) || 14;
+      load();
+    });
+    toolbar.appendChild(el('div', { class: 'field' }, el('label', { text: '统计周期' }), days));
+    content.appendChild(toolbar);
+    var host = el('div');
+    content.appendChild(host);
+
+    function load() {
+      clear(host);
+      host.appendChild(loadingNode());
+      api('/api/v1/dashboard/board?days=' + encodeURIComponent(state.boardDays)).then(function (data) {
+        if (serial !== state.routeSerial) return;
+        clear(host);
+        host.appendChild(boardContent(data || {}));
+      }).catch(function (error) {
+        if (serial !== state.routeSerial) return;
+        clear(host);
+        host.appendChild(pageError(error, load));
+      });
+    }
+
+    function boardContent(data) {
+      var wrapper = el('div');
+      var summary = data.summary || {};
+      var metrics = el('div', { class: 'stat-grid' });
+      [
+        { label: '问卷总数', value: summary.surveys, meta: '团队内全部问卷' },
+        { label: '收集中', value: summary.active_surveys, meta: '正在回收答卷', accent: true },
+        { label: '累计答卷', value: summary.responses, meta: '全部有效回收' },
+        { label: '周期答卷', value: summary.period_responses, meta: (data.period && data.period.from ? data.period.from + ' 至 ' + data.period.to : '当前统计周期') },
+        { label: '今日答卷', value: summary.today_responses, meta: '当日有效回收' },
+        { label: '日均答卷', value: summary.avg_daily_responses, meta: '周期内日均有效回收' },
+        { label: '平均作答时长', value: number(summary.avg_duration_sec, 0) + ' 秒', meta: '有效答卷平均耗时' },
+        { label: '待处理审批', value: summary.pending_approvals, meta: '等待管理员处理' }
+      ].forEach(function (item) {
+        metrics.appendChild(el('div', { class: 'stat-card' + (item.accent ? ' stat-card--accent' : '') },
+          el('div', { class: 'label', text: item.label }),
+          el('div', { class: 'value', text: String(item.value !== undefined && item.value !== null ? item.value : 0) }),
+          el('div', { class: 'meta', text: item.meta })
+        ));
+      });
+      wrapper.appendChild(metrics);
+
+      var grid = el('div', { class: 'board-grid' });
+      grid.appendChild(boardCard('回收趋势', '按提交日期统计', el('div', { class: 'card-body' }, renderTrendChart(normalizeSeries(data.trend)))));
+      grid.appendChild(boardCard('问卷状态分布', '当前团队问卷状态', renderDistribution(data.survey_status)));
+      grid.appendChild(boardCard('问卷类型分布', '按问卷类型统计', renderDistribution(data.survey_types)));
+      grid.appendChild(boardCard('渠道来源', '有效答卷来源 Top 8', renderDistribution(data.channels)));
+      grid.appendChild(boardCard('审批处理情况', '团队审批累计状态', renderApprovalSummary(data.approvals || {})));
+      grid.appendChild(boardCard('热门问卷', '按回收量排序', renderBoardTopSurveys(data.top_surveys)));
+      wrapper.appendChild(grid);
+      return wrapper;
+    }
+
+    function boardCard(title, subtitle, body) {
+      return el('section', { class: 'card' },
+        el('div', { class: 'card-head' }, el('h2', { class: 'card-title', text: title }), el('span', { class: 'muted', text: subtitle })),
+        body
+      );
+    }
+
+    function renderDistribution(items) {
+      var list = el('div', { class: 'distribution-list' });
+      var rows = Array.isArray(items) ? items.filter(function (item) { return item && Number(item.value) > 0; }) : [];
+      if (!rows.length) {
+        list.appendChild(el('div', { class: 'empty', text: '暂无数据' }));
+        return list;
+      }
+      var max = Math.max.apply(null, rows.map(function (item) { return Number(item.value) || 0; }).concat([1]));
+      rows.slice(0, 8).forEach(function (item) {
+        var fill = el('span', { class: 'distribution-fill' });
+        fill.style.width = Math.max(2, Math.round((Number(item.value) || 0) / max * 100)) + '%';
+        list.appendChild(el('div', { class: 'distribution-row' },
+          el('span', { class: 'label', text: toText(item.label) || '未分类' }),
+          el('span', { class: 'distribution-track' }, fill),
+          el('span', { class: 'value', text: String(number(item.value, 0)) })
+        ));
+      });
+      return el('div', { class: 'card-body' }, list);
+    }
+
+    function renderApprovalSummary(approvals) {
+      var list = el('div', { class: 'list' });
+      [['pending', '待审批'], ['approved', '已通过'], ['rejected', '已驳回'], ['withdrawn', '已撤回']].forEach(function (pair) {
+        list.appendChild(el('div', { class: 'list-item' },
+          el('span', { text: pair[1] }),
+          el('strong', { text: String(number(approvals[pair[0]], 0)) })
+        ));
+      });
+      return el('div', { class: 'card-body' }, list);
+    }
+
+    function renderBoardTopSurveys(items) {
+      var list = el('div', { class: 'list' });
+      var rows = Array.isArray(items) ? items : [];
+      if (!rows.length) {
+        list.appendChild(el('div', { class: 'empty', text: '暂无问卷' }));
+        return el('div', { class: 'card-body' }, list);
+      }
+      rows.forEach(function (item, index) {
+        var link = el('button', {
+          class: 'button button--link',
+          type: 'button',
+          text: (index + 1) + '. ' + (toText(item.title) || '未命名问卷')
+        });
+        link.addEventListener('click', function () { navigate('#/survey/' + item.id + '/stats'); });
+        list.appendChild(el('div', { class: 'list-item' },
+          link,
+          el('span', { class: 'muted', text: String(number(item.response_count, 0)) + ' 份' })
+        ));
+      });
+      return el('div', { class: 'card-body' }, list);
+    }
+
+    load();
+  }
+
   function renderRecentSurveys(items) {
     var list = el('div', { class: 'list' });
     if (!items.length) {
@@ -1177,7 +1537,7 @@
       statusSelect.appendChild(option);
     });
     var typeSelect = el('select', { class: 'select' });
-    [{ value: '', name: '全部类型' }].concat(SURVEY_TYPES).forEach(function (type) {
+    [{ value: '', name: '全部类型' }].concat(availableSurveyTypes()).forEach(function (type) {
       var option = el('option', { value: type.value, text: type.name });
       if (state.surveyFilters.type === type.value) option.selected = true;
       typeSelect.appendChild(option);
@@ -1495,7 +1855,7 @@
     var title = el('input', { class: 'input', placeholder: '例如：2026 用户满意度调研' });
     var description = el('textarea', { class: 'textarea', placeholder: '向受访者说明调研目的与填写要求（选填）' });
     var type = el('select', { class: 'select' });
-    SURVEY_TYPES.forEach(function (item) { type.appendChild(el('option', { value: item.value, text: item.name })); });
+    availableSurveyTypes().forEach(function (item) { type.appendChild(el('option', { value: item.value, text: item.name })); });
     var body = el('div', { class: 'modal-form' },
       el('div', { class: 'field' }, el('label', { text: '问卷标题' }), title),
       el('div', { class: 'field' }, el('label', { text: '问卷说明' }), description),
@@ -1625,13 +1985,16 @@
         return performSave({ skipLogicValidation: true });
       }).catch(noop);
     });
-    var publish = el('button', { class: 'button button--primary', type: 'button', text: '发布' });
+    var status = toText(survey.status);
+    var canPublish = status === 'draft' || status === 'paused' || status === 'collecting' || status === 'closed';
+    var publishLabel = status === 'collecting' || status === 'closed' ? '更新发布' : '发布';
+    var publish = el('button', { class: 'button button--primary', type: 'button', text: publishLabel });
     publish.addEventListener('click', function () {
       validateLogic({ display: true }).then(function (result) {
         if (editor.serial !== state.routeSerial || !result.valid) return false;
         return flushSave({ skipLogicValidation: true }).then(function (ok) {
           if (editor.serial !== state.routeSerial || !ok) return false;
-          return runSurveyAction('publish', '发布').then(function () { navigate('#/surveys'); });
+          return runSurveyAction('publish', publishLabel).then(function () { navigate('#/surveys'); });
         });
       }).catch(function (error) { showError(error); });
     });
@@ -1652,7 +2015,7 @@
     top.appendChild(saveTemplate);
     top.appendChild(save);
     top.appendChild(approval);
-    top.appendChild(publish);
+    if (canPublish) top.appendChild(publish);
 
     var left = el('div', { class: 'editor-panel editor-panel--left' });
     var canvas = el('div', { class: 'canvas' });
@@ -1893,8 +2256,7 @@
           list.appendChild(el('div', { class: 'type-section-label', text: groups[key] || '其他题型' }));
         }
         var button = el('button', { class: 'type-item', type: 'button', draggable: true, title: '点击添加，或拖入分组' },
-          el('span', { text: type.name }),
-          el('span', { class: 'badge badge--' + (type.priority || 'P2'), text: type.priority || '扩展' })
+          el('span', { text: type.name })
         );
         button.addEventListener('click', function () { addQuestion(type); });
         button.addEventListener('dragstart', function (event) {
@@ -2131,6 +2493,7 @@
     }
 
     function renderExamQuestionSettings(question) {
+      if (!isAdvancedTeam(state.team)) return null;
       if (NON_ANSWER_TYPES[question.type]) return null;
       var exam = question.settings.exam && typeof question.settings.exam === 'object' ? question.settings.exam : {};
       question.settings.exam = exam;
@@ -2272,7 +2635,7 @@
       form.appendChild(el('div', { class: 'field' }, el('label', { text: '问卷说明' }), descriptionField));
 
       var type = el('select', { class: 'select' });
-      SURVEY_TYPES.forEach(function (item) {
+      availableSurveyTypes().forEach(function (item) {
         var option = el('option', { value: item.value, text: item.name });
         if (editor.draft.type === item.value) option.selected = true;
         type.appendChild(option);
@@ -2334,7 +2697,10 @@
       });
       form.appendChild(el('div', { class: 'field' }, el('label', { text: '主题颜色' }), color));
 
-      if (editor.draft.type === 'exam') {
+      if (editor.draft.type === 'exam' && !isAdvancedTeam(state.team)) {
+        form.appendChild(el('div', { class: 'form-error', text: '考试模式属于高级功能，当前团队未开通，无法保存或发布考试。' }));
+      }
+      if (editor.draft.type === 'exam' && isAdvancedTeam(state.team)) {
         var exam = editor.draft.settings.exam && typeof editor.draft.settings.exam === 'object' ? editor.draft.settings.exam : {};
         editor.draft.settings.exam = exam;
         form.appendChild(el('h4', { class: 'panel-heading exam-section-title', text: '考试参数' }));
@@ -2371,6 +2737,22 @@
           appendDatetime('释放时间', 'release_at', exam, releaseHost);
         }
         renderReleaseTime();
+      }
+
+      if (editor.draft.type === 'query') {
+        var queryConfig = editor.draft.settings.query && typeof editor.draft.settings.query === 'object'
+          ? editor.draft.settings.query
+          : {};
+        form.appendChild(el('h4', { class: 'panel-heading exam-section-title', text: '查询模式配置' }));
+        form.appendChild(el('p', {
+          class: 'panel-note',
+          text: '已导入 ' + number(queryConfig.row_count, 0) + ' 行数据' + (queryConfig.imported_at ? '，更新时间 ' + toText(queryConfig.imported_at) : '，尚未导入')
+        }));
+        var importButton = el('button', { class: 'button', type: 'button', text: '导入表格' });
+        importButton.addEventListener('click', function () { openQueryImport(editor.id); });
+        var ruleButton = el('button', { class: 'button', type: 'button', text: '编辑查询规则' });
+        ruleButton.addEventListener('click', function () { openQueryConfig(editor.id); });
+        form.appendChild(el('div', { class: 'field' }, importButton, el('span', { text: ' ' }), ruleButton));
       }
 
       right.appendChild(form);
@@ -3251,32 +3633,174 @@
 
   /* ---------- 统计 ---------- */
 
+  var RESPONSE_FILTER_FIELDS = ['channel_id', 'date_from', 'date_to', 'region', 'status'];
+
+  function defaultResponseFilters() {
+    return { channel_id: '', date_from: '', date_to: '', region: '', status: '' };
+  }
+
+  function getResponseFilters(id) {
+    var current = state.responseFilters[id];
+    var result = defaultResponseFilters();
+    if (!current || typeof current !== 'object') return result;
+    RESPONSE_FILTER_FIELDS.forEach(function (key) { result[key] = toText(current[key]); });
+    return result;
+  }
+
+  function setResponseFilters(id, filters) {
+    var next = defaultResponseFilters();
+    var source = filters || {};
+    RESPONSE_FILTER_FIELDS.forEach(function (key) { next[key] = toText(source[key]); });
+    state.responseFilters[id] = next;
+    state.responsePages[id] = 1;
+    return next;
+  }
+
+  function responseFilterQuery(id, page, perPage) {
+    var filters = getResponseFilters(id);
+    var params = new URLSearchParams();
+    if (page !== undefined && page !== null) params.set('page', String(Math.max(1, number(page, 1))));
+    if (perPage !== undefined && perPage !== null) params.set('per_page', String(Math.max(1, number(perPage, 20))));
+    RESPONSE_FILTER_FIELDS.forEach(function (key) {
+      if (filters[key] !== '') params.set(key, filters[key]);
+    });
+    return params.toString();
+  }
+
+  function responseFilterSummary(id) {
+    var filters = getResponseFilters(id);
+    var parts = [];
+    if (filters.channel_id) parts.push('渠道：' + filters.channel_id);
+    if (filters.date_from) parts.push('开始：' + filters.date_from);
+    if (filters.date_to) parts.push('结束：' + filters.date_to);
+    if (filters.region) parts.push('地区：' + filters.region);
+    if (filters.status) parts.push('状态：' + filters.status);
+    return parts.length ? parts.join('，') : '全部答卷';
+  }
+
+  function fetchSurveyChannels(id) {
+    return api('/api/v1/surveys/' + id + '/channels').catch(function () { return []; });
+  }
+
+  function channelList(data) {
+    if (Array.isArray(data)) return data;
+    if (data && Array.isArray(data.items)) return data.items;
+    if (data && Array.isArray(data.channels)) return data.channels;
+    return [];
+  }
+
+  function channelValue(channel) {
+    return toText(firstDefined(channel.id, channel.channel_id, channel.code));
+  }
+
+  function channelLabel(channel) {
+    return toText(firstDefined(channel.name, channel.label, channel.code, channel.channel_id, channel.id)) || '未命名渠道';
+  }
+
+  function renderResponseFilters(id, channels, serial, content) {
+    var filters = getResponseFilters(id);
+    var channelSelect = el('select', { class: 'select' }, el('option', { value: '', text: '全部渠道' }));
+    var hasSelectedChannel = false;
+    channelList(channels).forEach(function (channel) {
+      var value = channelValue(channel);
+      if (!value) return;
+      if (filters.channel_id === value) hasSelectedChannel = true;
+      channelSelect.appendChild(el('option', {
+        value: value,
+        text: channelLabel(channel),
+        selected: filters.channel_id === value
+      }));
+    });
+    if (filters.channel_id && !hasSelectedChannel) {
+      channelSelect.appendChild(el('option', { value: filters.channel_id, text: '渠道 ' + filters.channel_id, selected: true }));
+    }
+    if (filters.channel_id) channelSelect.value = filters.channel_id;
+    var dateFrom = el('input', { class: 'input', type: 'date', value: filters.date_from });
+    var dateTo = el('input', { class: 'input', type: 'date', value: filters.date_to });
+    var region = el('input', { class: 'input', type: 'text', placeholder: '输入地区关键词', value: filters.region });
+    var statusSelect = el('select', { class: 'select' },
+      el('option', { value: '', text: '全部', selected: filters.status === '' }),
+      el('option', { value: 'valid', text: '有效', selected: filters.status === 'valid' }),
+      el('option', { value: 'invalid', text: '无效', selected: filters.status === 'invalid' })
+    );
+    statusSelect.value = filters.status;
+
+    function apply() {
+      if (dateFrom.value && dateTo.value && dateFrom.value > dateTo.value) {
+        toast('开始日期不能晚于结束日期', 'warning');
+        return;
+      }
+      setResponseFilters(id, {
+        channel_id: channelSelect.value,
+        date_from: dateFrom.value,
+        date_to: dateTo.value,
+        region: region.value.trim(),
+        status: statusSelect.value
+      });
+      renderStats(content, id, serial);
+    }
+
+    var applyButton = el('button', { class: 'button button--small button--primary', type: 'button', text: '应用筛选', onclick: apply });
+    var resetButton = el('button', {
+      class: 'button button--small',
+      type: 'button',
+      text: '重置',
+      onclick: function () {
+        setResponseFilters(id, defaultResponseFilters());
+        channelSelect.value = '';
+        dateFrom.value = '';
+        dateTo.value = '';
+        region.value = '';
+        statusSelect.value = '';
+        renderStats(content, id, serial);
+      }
+    });
+    return el('div', { class: 'toolbar response-filters' },
+      el('div', { class: 'field' }, el('label', { text: '渠道' }), channelSelect),
+      el('div', { class: 'field' }, el('label', { text: '开始日期' }), dateFrom),
+      el('div', { class: 'field' }, el('label', { text: '结束日期' }), dateTo),
+      el('div', { class: 'field field--grow' }, el('label', { text: '地区' }), region),
+      el('div', { class: 'field' }, el('label', { text: '有效状态' }), statusSelect),
+      el('div', { class: 'toolbar-actions' }, applyButton, resetButton)
+    );
+  }
+
   function renderStats(content, id, serial) {
     content.appendChild(loadingNode());
+    var filterQuery = responseFilterQuery(id);
+    var responseQuery = responseFilterQuery(id, 1, 20);
     Promise.all([
-      api('/api/v1/surveys/' + id + '/stats'),
+      api('/api/v1/surveys/' + id + '/stats' + (filterQuery ? '?' + filterQuery : '')),
       api('/api/v1/surveys/' + id),
-      api('/api/v1/surveys/' + id + '/responses?page=1&per_page=20').catch(function () { return { items: [], total: 0, page: 1, per_page: 20 }; })
+      api('/api/v1/surveys/' + id + '/responses?' + responseQuery).catch(function () { return { items: [], total: 0, page: 1, per_page: 20 }; }),
+      fetchSurveyChannels(id)
     ]).then(function (results) {
       if (serial !== state.routeSerial) return;
       clear(content);
       var stats = results[0] || {};
       var survey = results[1] || {};
       var responses = results[2] || {};
+      var channels = results[3] || [];
       state.responsePages[id] = number(responses.page, 1);
       content.appendChild(el('div', { class: 'card' },
         el('div', { class: 'card-head' },
           el('div', {}, el('h2', { class: 'card-title', text: toText(survey.title) || '问卷统计' }), el('p', { class: 'card-subtitle', text: '统计口径以服务端聚合结果为准' })),
-          el('button', { class: 'button button--small', type: 'button', text: '返回列表', onclick: function () { navigate('#/surveys'); } })
+          el('div', { class: 'card-actions' },
+            el('button', { class: 'button button--small', type: 'button', text: '导出', onclick: function () { openExportModal(id); } }),
+            el('button', { class: 'button button--small', type: 'button', text: '返回列表', onclick: function () { navigate('#/surveys'); } })
+          )
         )
       ));
       var overview = stats.overview || stats.counts || {};
+      var totalValue = firstDefined(overview.response_count, overview.total, stats.response_count, stats.total, responses.total);
+      var validValue = firstDefined(overview.valid, overview.response_count, stats.valid, stats.response_count, totalValue);
+      var avgDurationValue = firstDefined(overview.avg_duration_sec, overview.avg_duration, stats.avg_duration_sec, stats.avg_duration);
       var cards = el('div', { class: 'stat-grid' });
       [
-        { label: '总答卷', value: overview.total !== undefined ? overview.total : (stats.total || responses.total) },
-        { label: '有效答卷', value: overview.valid !== undefined ? overview.valid : stats.valid },
-        { label: '完成率', value: overview.completion_rate !== undefined ? overview.completion_rate : stats.completion_rate, suffix: '%' },
-        { label: '平均用时', value: overview.avg_duration !== undefined ? overview.avg_duration : stats.avg_duration, suffix: '秒' }
+        { label: '总答卷', value: totalValue },
+        { label: '有效答卷', value: validValue },
+        { label: '完成率', value: firstDefined(overview.completion_rate, stats.completion_rate, 0), suffix: '%' },
+        { label: '平均用时', value: avgDurationValue, suffix: '秒' }
       ].forEach(function (item) {
         cards.appendChild(el('div', { class: 'stat-card' },
           el('div', { class: 'label', text: item.label }),
@@ -3301,6 +3825,7 @@
       var responseHost = el('section', { class: 'card' },
         el('div', { class: 'card-head' }, el('h2', { class: 'card-title', text: '答卷明细' }))
       );
+      responseHost.appendChild(renderResponseFilters(id, channels, serial, content));
       responseHost.appendChild(renderResponses(id, responses, serial));
       content.appendChild(responseHost);
     }).catch(function (error) {
@@ -3452,11 +3977,139 @@
     if (page < 1) return;
     clear(host);
     host.appendChild(loadingNode());
-    api('/api/v1/surveys/' + id + '/responses?page=' + page + '&per_page=20').then(function (data) {
+    api('/api/v1/surveys/' + id + '/responses?' + responseFilterQuery(id, page, 20)).then(function (data) {
       if (serial !== state.routeSerial) return;
+      state.responsePages[id] = number(data && data.page, page);
       clear(host);
       host.appendChild(renderResponses(id, data || {}, serial));
     }).catch(function (error) { showError(error); });
+  }
+
+  function openExportModal(id) {
+    var formatSelect = el('select', { class: 'select' },
+      el('option', { value: 'csv', text: 'CSV（.csv）' }),
+      el('option', { value: 'xls', text: 'Excel（.xls）' }),
+      el('option', { value: 'doc', text: 'Word（.doc）' })
+    );
+    var modeSelect = el('select', { class: 'select' },
+      el('option', { value: 'masked', text: '脱敏导出' }),
+      el('option', { value: 'full', text: '完整导出（需权限）' })
+    );
+    var errorNode = el('div', { class: 'form-error' });
+    var statusNode = el('p', { class: 'export-status', text: '任务提交后将自动下载，请勿关闭页面。' });
+    var body = el('div', { class: 'modal-form' },
+      el('div', { class: 'field' }, el('label', { text: '导出格式' }), formatSelect),
+      el('div', { class: 'field' },
+        el('label', { text: '导出模式' }),
+        modeSelect,
+        el('span', { class: 'field-hint', text: '完整导出会包含敏感字段原文，需具备相应权限。' })
+      ),
+      el('div', { class: 'export-summary', text: '导出范围：' + responseFilterSummary(id) }),
+      statusNode,
+      errorNode
+    );
+    openModal({
+      title: '导出答卷',
+      body: body,
+      cancelText: '取消',
+      confirmText: '开始导出',
+      onConfirm: function (close) {
+        clear(errorNode);
+        var format = formatSelect.value;
+        var mode = modeSelect.value;
+        statusNode.textContent = '正在创建导出任务…';
+        return api('/api/v1/surveys/' + id + '/exports', {
+          method: 'POST',
+          body: {
+            format: format,
+            mode: mode,
+            filters: getResponseFilters(id)
+          }
+        }).then(function (job) {
+          if (!job || !toText(job.job_id)) throw new Error('导出任务创建失败，请稍后重试');
+          statusNode.textContent = '导出任务已创建，正在生成文件…';
+          return pollExportJob(job.job_id, statusNode, 0);
+        }).then(function (job) {
+          statusNode.textContent = '文件已生成，正在获取下载链接…';
+          return resolveExportUrl(job).then(function (url) {
+            return triggerDownload(url, exportFileName(job, format)).then(function () {
+              statusNode.textContent = '导出完成，已开始下载。';
+              toast('导出完成', 'success');
+              close();
+            });
+          });
+        }).catch(function (error) {
+          var message = exportErrorMessage(error, mode);
+          statusNode.textContent = '导出失败';
+          showError({ message: message }, errorNode);
+          return false;
+        });
+      }
+    });
+  }
+
+  function exportErrorMessage(error, mode) {
+    var detail = errorMessage(error);
+    if (mode === 'full' && ((error && error.status === 403) || /权限|forbidden|denied|not allowed|unauthorized|不允许|无权/i.test(detail))) {
+      return '完整导出被拒绝：' + detail + '。请确认您具备完整数据导出权限，或改用脱敏导出。';
+    }
+    return '导出失败：' + detail;
+  }
+
+  function isExportDoneStatus(status) {
+    return status === 'completed' || status === 'success' || status === 'succeeded' || status === 'done' || status === 'finished';
+  }
+
+  function isExportFailedStatus(status) {
+    return status === 'failed' || status === 'error' || status === 'cancelled' || status === 'canceled';
+  }
+
+  function pollExportJob(jobId, statusNode, attempt) {
+    if (attempt >= 60) return Promise.reject(new Error('导出任务超时，请稍后重试'));
+    return api('/api/v1/exports/' + encodeURIComponent(jobId)).then(function (job) {
+      job = job || {};
+      var status = toText(job.status).toLowerCase();
+      if (statusNode && status) statusNode.textContent = '导出任务处理中（' + status + '）…';
+      if (isExportFailedStatus(status)) throw new Error(toText(job.error_msg) || '导出任务失败');
+      if (isExportDoneStatus(status)) return job;
+      return new Promise(function (resolve, reject) {
+        window.setTimeout(function () {
+          pollExportJob(jobId, statusNode, attempt + 1).then(resolve, reject);
+        }, 1200);
+      });
+    });
+  }
+
+  function resolveExportUrl(job) {
+    var attachmentId = toText(job.attachment_id);
+    if (attachmentId) {
+      return api('/api/v1/attachments/' + encodeURIComponent(attachmentId) + '/signed-url').then(function (data) {
+        return toText(data && data.url) || toText(job.download_url);
+      });
+    }
+    return Promise.resolve(toText(job.download_url));
+  }
+
+  function exportFileName(job, fallbackFormat) {
+    var formats = { csv: 1, xls: 1, doc: 1 };
+    var format = toText(job && job.format) || fallbackFormat || 'csv';
+    if (!formats[format]) format = 'csv';
+    return 'survey-export-' + Date.now() + '.' + format;
+  }
+
+  function triggerDownload(url, filename) {
+    var safeUrl = safeLink(url);
+    if (!safeUrl) return Promise.reject(new Error('下载链接无效，请稍后重试'));
+    return new Promise(function (resolve) {
+      var link = el('a', { href: safeUrl, download: filename || 'export' });
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      window.setTimeout(function () {
+        if (link.parentNode) link.parentNode.removeChild(link);
+        resolve();
+      }, 0);
+    });
   }
 
   function responseExam(item) {
@@ -3517,6 +4170,13 @@
   /* ---------- 阅卷中心 ---------- */
 
   function renderGrading(content, examId, serial) {
+    if (!isAdvancedTeam(state.team)) {
+      content.appendChild(el('div', { class: 'empty' },
+        el('strong', { text: '考试模式未启用' }),
+        el('p', { text: '考试属于高级功能，请联系平台管理员在租户中心为当前团队开通高级功能。' })
+      ));
+      return;
+    }
     var toolbar = el('div', { class: 'toolbar' });
     var examSelect = el('select', { class: 'select' });
     examSelect.addEventListener('change', function () {
@@ -3714,7 +4374,7 @@
   function renderApprovals(content, serial) {
     var toolbar = el('div', { class: 'toolbar' });
     var status = el('select', { class: 'select' });
-    [['pending', '待审批'], ['approved', '已通过'], ['rejected', '已驳回'], ['all', '全部']].forEach(function (pair) {
+    [['pending', '待审批'], ['approved', '已通过'], ['rejected', '已驳回'], ['withdrawn', '已撤回'], ['all', '全部']].forEach(function (pair) {
       var option = el('option', { value: pair[0], text: pair[1] });
       if (state.approvalStatus === pair[0]) option.selected = true;
       status.appendChild(option);
@@ -3750,6 +4410,13 @@
       }
       var tableWrap = el('div', { class: 'table-wrap', style: { border: '0' } });
       var table = el('table');
+      var thead = el('thead');
+      var headerRow = el('tr');
+      ['问卷', '状态', '申请人', '审批人', '提交时间', '意见/原因', '操作'].forEach(function (label) {
+        headerRow.appendChild(el('th', { text: label }));
+      });
+      thead.appendChild(headerRow);
+      table.appendChild(thead);
       var tbody = el('tbody');
       items.forEach(function (item) {
         var actions = el('div', { class: 'cell-actions' });
@@ -3787,9 +4454,10 @@
         tbody.appendChild(el('tr', {},
           el('td', { class: 'cell-title' }, el('strong', { text: toText(item.survey_title || item.title) || '问卷审批' }), el('small', { text: '问卷 ID ' + (surveyId || '—') })),
           el('td', {}, statusBadge(item.status || 'pending')),
-          el('td', { text: toText(item.requester_name || item.creator_name || item.applicant || '—') }),
-          el('td', { class: 'muted', text: formatDate(item.created_at || item.submitted_at) }),
-          el('td', { text: toText(item.comment) }),
+          el('td', { text: toText(item.applicant_name || item.requester_name || item.creator_name || item.applicant || '—') }),
+          el('td', { text: toText(item.approver_name || '—') }),
+          el('td', { class: 'muted', text: formatDate(item.submitted_at || item.created_at) + (item.decided_at ? ' / ' + formatDate(item.decided_at) : '') }),
+          el('td', { text: toText(item.comment || '—') }),
           el('td', {}, actions)
         ));
       });
@@ -3827,6 +4495,2045 @@
         }
       });
     }
+    load();
+  }
+
+  /* ---------- 开放平台 ---------- */
+
+  function renderOpenPlatform(content, serial) {
+    var tabs = el('div', { class: 'toolbar' });
+    var host = el('div');
+    var tabButtons = {};
+    [
+      { key: 'tokens', label: 'API Token' },
+      { key: 'endpoints', label: 'Webhook 端点' },
+      { key: 'deliveries', label: '投递日志' }
+    ].forEach(function (tab) {
+      var button = el('button', { type: 'button', class: 'button button--small', text: tab.label });
+      button.addEventListener('click', function () {
+        state.openPlatformTab = tab.key;
+        drawTabs();
+        load();
+      });
+      tabButtons[tab.key] = button;
+      tabs.appendChild(button);
+    });
+    content.appendChild(tabs);
+    content.appendChild(host);
+
+    function drawTabs() {
+      Object.keys(tabButtons).forEach(function (key) {
+        tabButtons[key].className = 'button button--small' + (state.openPlatformTab === key ? ' button--primary' : '');
+      });
+    }
+
+    function load() {
+      drawTabs();
+      if (state.openPlatformTab === 'tokens') renderTokens();
+      else if (state.openPlatformTab === 'endpoints') renderEndpoints();
+      else renderDeliveries();
+    }
+
+    function renderTokens() {
+      clear(host);
+      host.appendChild(loadingNode());
+      api('/api/v1/open-platform/tokens').then(function (data) {
+        if (serial !== state.routeSerial) return;
+        clear(host);
+        var items = Array.isArray(data) ? data : [];
+        var toolbar = el('div', { class: 'toolbar' });
+        toolbar.appendChild(el('div', { class: 'toolbar-actions' },
+          el('button', { class: 'button button--primary', type: 'button', text: '+ 创建 Token', onclick: openTokenForm })
+        ));
+        host.appendChild(toolbar);
+        var wrapper = el('div', { class: 'card' });
+        if (!items.length) {
+          wrapper.appendChild(el('div', { class: 'empty', text: '暂无 API Token' }));
+          host.appendChild(wrapper);
+          return;
+        }
+        var table = el('table');
+        var thead = el('tr');
+        ['名称', '指纹', '权限', '有效期', '最近使用', '状态', '操作'].forEach(function (label) {
+          thead.appendChild(el('th', { text: label }));
+        });
+        var head = el('thead');
+        head.appendChild(thead);
+        table.appendChild(head);
+        var tbody = el('tbody');
+        items.forEach(function (item) {
+          var actions = el('div', { class: 'cell-actions' });
+          actions.appendChild(el('button', {
+            class: 'button button--small button--danger',
+            type: 'button',
+            text: '停用',
+            onclick: function () {
+              confirmModal('停用 Token', '确定停用该 Token 吗？停用后立即失效。', function () {
+                return api('/api/v1/open-platform/tokens/' + item.id, { method: 'DELETE' }).then(function () {
+                  toast('已停用 Token', 'success');
+                  renderTokens();
+                });
+              });
+            }
+          }));
+          tbody.appendChild(el('tr', {},
+            el('td', {}, el('strong', { text: toText(item.name) || '未命名' })),
+            el('td', { class: 'muted', text: toText(item.fingerprint) }),
+            el('td', { text: (item.scopes || []).join(', ') || '—' }),
+            el('td', { text: item.expired_at ? formatDate(item.expired_at) : '长期有效' }),
+            el('td', { class: 'muted', text: formatDate(item.last_used_at) }),
+            el('td', {}, el('span', { class: 'badge badge--' + (item.active ? 'published' : 'draft'), text: item.active ? '启用' : '已停用' })),
+            el('td', {}, actions)
+          ));
+        });
+        table.appendChild(tbody);
+        wrapper.appendChild(el('div', { class: 'table-wrap' }, table));
+        host.appendChild(wrapper);
+      }).catch(function (error) {
+        if (serial !== state.routeSerial) return;
+        clear(host);
+        host.appendChild(pageError(error, renderTokens));
+      });
+    }
+
+    function openTokenForm() {
+      var name = el('input', { class: 'input', placeholder: '例如 数据分析系统' });
+      var days = el('input', { class: 'input', type: 'number', min: '1', max: '365', placeholder: '留空表示长期有效' });
+      var scopeBoxes = {};
+      var scopeFields = el('div', { class: 'check-grid' });
+      [
+        { value: 'surveys:read', label: ' surveys:read · 问卷列表' },
+        { value: 'stats:read', label: ' stats:read · 问卷统计' },
+        { value: 'responses:read', label: ' responses:read · 答卷明细' }
+      ].forEach(function (scope) {
+        var box = el('input', { type: 'checkbox', value: scope.value });
+        if (scope.value === 'surveys:read') box.checked = true;
+        scopeBoxes[scope.value] = box;
+        scopeFields.appendChild(el('label', { class: 'check-label' }, box, el('span', { text: scope.label })));
+      });
+      var errorNode = el('div', { class: 'form-error' });
+      var body = el('div', { class: 'modal-form' },
+        el('div', { class: 'field' }, el('label', { text: '名称' }), name),
+        el('div', { class: 'field' }, el('label', { text: '权限范围' }), scopeFields),
+        el('div', { class: 'field' }, el('label', { text: '有效期（天）' }), days),
+        errorNode
+      );
+      openModal({
+        title: '创建 API Token',
+        body: body,
+        confirmText: '创建',
+        onConfirm: function () {
+          clear(errorNode);
+          if (!name.value.trim()) {
+            errorNode.appendChild(el('div', { class: 'form-error', text: '名称不能为空' }));
+            return false;
+          }
+          var scopes = Object.keys(scopeBoxes).filter(function (key) { return scopeBoxes[key].checked; });
+          if (!scopes.length) {
+            errorNode.appendChild(el('div', { class: 'form-error', text: '至少选择一个权限' }));
+            return false;
+          }
+          var payload = { name: name.value.trim(), scopes: scopes };
+          if (days.value.trim() !== '') payload.expires_in_days = Number(days.value);
+          return api('/api/v1/open-platform/tokens', { method: 'POST', body: payload }).then(function (data) {
+            toast('Token 已创建', 'success');
+            showToken(data && data.token ? data.token : '');
+            renderTokens();
+          });
+        }
+      });
+    }
+
+    function showToken(token) {
+      var code = el('div', { class: 'token-secret', text: token || '—' });
+      openModal({
+        title: '请保存 API Token',
+        body: el('div', { class: 'modal-form' },
+          el('p', { class: 'muted', text: 'Token 仅显示一次，请立即复制并妥善保存。' }),
+          code
+        ),
+        actions: [
+          {
+            label: '复制',
+            className: 'button',
+            closeOnClick: false,
+            onClick: function () { copyText(token); return false; }
+          },
+          { label: '我已保存', className: 'button button--primary' }
+        ]
+      });
+    }
+
+    function renderEndpoints() {
+      clear(host);
+      host.appendChild(loadingNode());
+      api('/api/v1/open-platform/endpoints').then(function (data) {
+        if (serial !== state.routeSerial) return;
+        clear(host);
+        var items = Array.isArray(data) ? data : [];
+        var toolbar = el('div', { class: 'toolbar' });
+        toolbar.appendChild(el('div', { class: 'toolbar-actions' },
+          el('button', { class: 'button button--primary', type: 'button', text: '+ 新建端点', onclick: function () { openEndpointForm(null); } })
+        ));
+        host.appendChild(toolbar);
+        var wrapper = el('div', { class: 'card' });
+        if (!items.length) {
+          wrapper.appendChild(el('div', { class: 'empty', text: '暂无 Webhook 端点' }));
+          host.appendChild(wrapper);
+          return;
+        }
+        var table = el('table');
+        var headRow = el('tr');
+        ['名称', '地址', '订阅事件', '状态', '操作'].forEach(function (label) {
+          headRow.appendChild(el('th', { text: label }));
+        });
+        var head = el('thead');
+        head.appendChild(headRow);
+        table.appendChild(head);
+        var tbody = el('tbody');
+        items.forEach(function (item) {
+          var actions = el('div', { class: 'cell-actions' });
+          actions.appendChild(el('button', {
+            class: 'button button--small', type: 'button', text: '编辑',
+            onclick: function () { openEndpointForm(item); }
+          }));
+          actions.appendChild(el('button', {
+            class: 'button button--small button--danger', type: 'button', text: '停用',
+            onclick: function () {
+              confirmModal('停用端点', '确定停用该端点吗？', function () {
+                return api('/api/v1/open-platform/endpoints/' + item.id, { method: 'DELETE' }).then(function () {
+                  toast('已停用端点', 'success');
+                  renderEndpoints();
+                });
+              });
+            }
+          }));
+          tbody.appendChild(el('tr', {},
+            el('td', {}, el('strong', { text: toText(item.name) || '未命名' })),
+            el('td', { class: 'muted', text: toText(item.url) }),
+            el('td', { text: (item.events || []).join(', ') || '—' }),
+            el('td', {}, el('span', { class: 'badge badge--' + (Number(item.status) === 1 ? 'published' : 'draft'), text: Number(item.status) === 1 ? '启用' : '已停用' })),
+            el('td', {}, actions)
+          ));
+        });
+        table.appendChild(tbody);
+        wrapper.appendChild(el('div', { class: 'table-wrap' }, table));
+        host.appendChild(wrapper);
+      }).catch(function (error) {
+        if (serial !== state.routeSerial) return;
+        clear(host);
+        host.appendChild(pageError(error, renderEndpoints));
+      });
+    }
+
+    function openEndpointForm(item) {
+      var name = el('input', { class: 'input', value: item ? item.name : '', placeholder: '端点名称' });
+      var url = el('input', { class: 'input', value: item ? item.url : '', placeholder: 'https://example.com/webhook' });
+      var secret = el('input', { class: 'input', type: 'password', placeholder: item ? '留空保持不变' : '用于 HMAC-SHA256 签名' });
+      var status = el('select', { class: 'select' });
+      [[1, '启用'], [0, '停用']].forEach(function (pair) {
+        var option = el('option', { value: String(pair[0]), text: pair[1] });
+        if (item && Number(item.status) === pair[0]) option.selected = true;
+        status.appendChild(option);
+      });
+      var eventBoxes = {};
+      var selected = item && Array.isArray(item.events) ? item.events : [];
+      var eventFields = el('div', { class: 'check-grid' });
+      [
+        'survey.published', 'approval.approved', 'approval.rejected', 'answer.submitted'
+      ].forEach(function (event) {
+        var box = el('input', { type: 'checkbox', value: event });
+        box.checked = selected.indexOf(event) >= 0;
+        eventBoxes[event] = box;
+        eventFields.appendChild(el('label', { class: 'check-label' }, box, el('span', { text: event })));
+      });
+      var errorNode = el('div', { class: 'form-error' });
+      var body = el('div', { class: 'modal-form' },
+        el('div', { class: 'field' }, el('label', { text: '名称' }), name),
+        el('div', { class: 'field' }, el('label', { text: '地址' }), url),
+        el('div', { class: 'field' }, el('label', { text: 'Secret' }), secret),
+        el('div', { class: 'field' }, el('label', { text: '订阅事件' }), eventFields),
+        el('div', { class: 'field' }, el('label', { text: '状态' }), status),
+        errorNode
+      );
+      openModal({
+        title: item ? '编辑 Webhook 端点' : '新建 Webhook 端点',
+        body: body,
+        confirmText: item ? '保存' : '创建',
+        onConfirm: function () {
+          clear(errorNode);
+          if (!name.value.trim() || !url.value.trim()) {
+            errorNode.appendChild(el('div', { class: 'form-error', text: '名称和地址不能为空' }));
+            return false;
+          }
+          var events = Object.keys(eventBoxes).filter(function (key) { return eventBoxes[key].checked; });
+          if (!events.length) {
+            errorNode.appendChild(el('div', { class: 'form-error', text: '至少选择一个事件' }));
+            return false;
+          }
+          var payload = { name: name.value.trim(), url: url.value.trim(), events: events, status: Number(status.value) };
+          if (secret.value !== '') payload.secret = secret.value;
+          var path = item ? '/api/v1/open-platform/endpoints/' + item.id : '/api/v1/open-platform/endpoints';
+          return api(path, { method: item ? 'PUT' : 'POST', body: payload }).then(function () {
+            toast(item ? '端点已保存' : '端点已创建', 'success');
+            renderEndpoints();
+          });
+        }
+      });
+    }
+
+    function renderDeliveries() {
+      clear(host);
+      host.appendChild(loadingNode());
+      api('/api/v1/open-platform/deliveries').then(function (data) {
+        if (serial !== state.routeSerial) return;
+        clear(host);
+        var items = Array.isArray(data) ? data : [];
+        var wrapper = el('div', { class: 'card' });
+        if (!items.length) {
+          wrapper.appendChild(el('div', { class: 'empty', text: '暂无投递记录' }));
+          host.appendChild(wrapper);
+          return;
+        }
+        var table = el('table');
+        var headRow = el('tr');
+        ['ID', '端点', '事件', '状态', '响应码', '尝试', '时间', '错误'].forEach(function (label) {
+          headRow.appendChild(el('th', { text: label }));
+        });
+        var head = el('thead');
+        head.appendChild(headRow);
+        table.appendChild(head);
+        var tbody = el('tbody');
+        var labels = { pending: '待投递', success: '成功', failed: '失败' };
+        items.forEach(function (item) {
+          tbody.appendChild(el('tr', {},
+            el('td', { text: String(item.id) }),
+            el('td', { text: toText(item.endpoint_name) || '端点 ' + item.endpoint_id }),
+            el('td', { text: toText(item.event) }),
+            el('td', {}, el('span', { class: 'badge badge--' + (item.status === 'success' ? 'published' : 'draft'), text: labels[item.status] || item.status })),
+            el('td', { text: item.response_code ? String(item.response_code) : '—' }),
+            el('td', { text: String(number(item.attempts, 0)) }),
+            el('td', { class: 'muted', text: formatDate(item.created_at) }),
+            el('td', { class: 'muted', text: toText(item.error_msg) || '—' })
+          ));
+        });
+        table.appendChild(tbody);
+        wrapper.appendChild(el('div', { class: 'table-wrap' }, table));
+        host.appendChild(wrapper);
+      }).catch(function (error) {
+        if (serial !== state.routeSerial) return;
+        clear(host);
+        host.appendChild(pageError(error, renderDeliveries));
+      });
+    }
+
+    load();
+  }
+
+  /* ---------- 企微投放 ---------- */
+
+  function renderWecom(content, serial) {
+    if (!isAdvancedTeam(state.team)) {
+      content.appendChild(el('div', { class: 'empty' },
+        el('strong', { text: '企业微信功能未启用' }),
+        el('p', { text: '请联系平台管理员在租户中心的高级功能中为当前团队开通高级功能。' })
+      ));
+      return;
+    }
+    var tabs = el('div', { class: 'toolbar' });
+    var host = el('div');
+    var tabButtons = {};
+    [
+      { key: 'config', label: '应用配置' },
+      { key: 'directory', label: '通讯录与成员' },
+      { key: 'messages', label: '投放与通知' }
+    ].forEach(function (tab) {
+      var button = el('button', { type: 'button', class: 'button button--small', text: tab.label });
+      button.addEventListener('click', function () {
+        state.wecomTab = tab.key;
+        load();
+      });
+      tabButtons[tab.key] = button;
+      tabs.appendChild(button);
+    });
+    content.appendChild(tabs);
+    content.appendChild(host);
+
+    function drawTabs() {
+      Object.keys(tabButtons).forEach(function (key) {
+        tabButtons[key].className = 'button button--small' + (state.wecomTab === key ? ' button--primary' : '');
+      });
+    }
+
+    function load() {
+      drawTabs();
+      if (state.wecomTab === 'config') renderConfig();
+      else if (state.wecomTab === 'directory') renderDirectory();
+      else renderMessages();
+    }
+
+    function renderConfig() {
+      clear(host);
+      host.appendChild(loadingNode());
+      api('/api/v1/wecom/config').then(function (data) {
+        if (serial !== state.routeSerial) return;
+        clear(host);
+        var current = data || {};
+        var corpId = el('input', { class: 'input', value: toText(current.corp_id), placeholder: 'ww1234567890abcdef' });
+        var corpName = el('input', { class: 'input', value: toText(current.corp_name), placeholder: '企业名称（选填）' });
+        var agentId = el('input', { class: 'input', value: toText(current.agent_id), placeholder: '应用 AgentID' });
+        var secret = el('input', { class: 'input', type: 'password', placeholder: current.secret_configured ? '已配置，留空保持不变' : '应用 Secret' });
+        var callbackUrl = toText(current.callback_url || current.redirect_uri);
+        var callbackField = el('div', { class: 'cell-actions' },
+          el('input', { class: 'input', value: callbackUrl, disabled: true }),
+          el('button', {
+            class: 'button button--small',
+            type: 'button',
+            text: '复制',
+            onclick: function () { return copyText(callbackUrl); }
+          })
+        );
+        var status = el('select', { class: 'select' });
+        [[1, '启用'], [0, '停用']].forEach(function (pair) {
+          var option = el('option', { value: String(pair[0]), text: pair[1] });
+          if (Number(current.status) === pair[0]) option.selected = true;
+          status.appendChild(option);
+        });
+        var syncEnabled = el('select', { class: 'select' });
+        [[0, '关闭通讯录同步'], [1, '开启通讯录同步']].forEach(function (pair) {
+          var option = el('option', { value: String(pair[0]), text: pair[1] });
+          if (Number(current.sync_enabled) === pair[0]) option.selected = true;
+          syncEnabled.appendChild(option);
+        });
+        var errorNode = el('div', { class: 'form-error' });
+        var save = el('button', { class: 'button button--primary', type: 'button', text: '保存配置' });
+        save.addEventListener('click', function () {
+          clear(errorNode);
+          if (!corpId.value.trim()) {
+            errorNode.appendChild(el('div', { class: 'form-error', text: '企业 ID 不能为空' }));
+            return;
+          }
+          var payload = {
+            corp_id: corpId.value.trim(),
+            corp_name: corpName.value.trim(),
+            agent_id: agentId.value.trim(),
+            status: Number(status.value),
+            sync_enabled: Number(syncEnabled.value)
+          };
+          if (secret.value !== '') payload.secret = secret.value;
+          api('/api/v1/wecom/config', { method: 'PUT', body: payload }).then(function () {
+            toast('企微配置已保存', 'success');
+            renderConfig();
+          }).catch(function (error) {
+            clear(errorNode);
+            errorNode.appendChild(el('div', { class: 'form-error', text: errorMessage(error) }));
+          });
+        });
+        var card = el('section', { class: 'card' },
+          el('div', { class: 'card-head' }, el('h2', { class: 'card-title', text: '企业微信应用' }),
+            el('span', { class: 'muted', text: current.last_sync_at ? '最近同步 ' + formatDate(current.last_sync_at) : '尚未同步通讯录' })),
+          el('div', { class: 'card-body' },
+            el('div', { class: 'form-grid' },
+              el('div', { class: 'field' }, el('label', { text: '企业 ID' }), corpId),
+              el('div', { class: 'field' }, el('label', { text: '企业名称' }), corpName),
+              el('div', { class: 'field' }, el('label', { text: 'AgentID' }), agentId),
+              el('div', { class: 'field' }, el('label', { text: '应用 Secret' }), secret),
+              el('div', { class: 'field field--grow' }, el('label', { text: '固定回调地址（含团队 ID）' }), callbackField),
+              el('div', { class: 'field' }, el('label', { text: '状态' }), status),
+              el('div', { class: 'field' }, el('label', { text: '通讯录同步' }), syncEnabled)
+            ),
+            errorNode,
+            el('div', { class: 'toolbar-actions' }, save)
+          )
+        );
+        host.appendChild(card);
+      }).catch(function (error) {
+        if (serial !== state.routeSerial) return;
+        clear(host);
+        host.appendChild(pageError(error, renderConfig));
+      });
+    }
+
+    function renderDirectory() {
+      clear(host);
+      host.appendChild(loadingNode());
+      Promise.all([api('/api/v1/wecom/departments'), api('/api/v1/wecom/members')]).then(function (results) {
+        if (serial !== state.routeSerial) return;
+        clear(host);
+        var departments = Array.isArray(results[0]) ? results[0] : [];
+        var members = Array.isArray(results[1]) ? results[1] : [];
+        var toolbar = el('div', { class: 'toolbar' });
+        toolbar.appendChild(el('button', {
+          class: 'button button--primary', type: 'button', text: '导入通讯录快照',
+          onclick: openImportModal
+        }));
+        toolbar.appendChild(el('button', {
+          class: 'button', type: 'button', text: '绑定成员',
+          onclick: openBindModal
+        }));
+        host.appendChild(toolbar);
+        host.appendChild(simpleTable('部门', ['部门名称', '外部 ID', '上级 ID', '同步时间'], departments.map(function (item) {
+          return [toText(item.name), toText(item.external_dept_id), toText(item.parent_external_id) || '—', formatDate(item.synced_at)];
+        }), '暂无部门数据'));
+        host.appendChild(simpleTable('企微成员', ['平台用户', '企微 UserID', '状态', '绑定时间'], members.map(function (item) {
+          return [
+            toText(item.real_name || item.username) || ('用户 ' + item.user_id),
+            toText(item.wechat_userid),
+            Number(item.status) === 1 ? '已绑定' : '已解绑',
+            formatDate(item.bound_at)
+          ];
+        }), '暂无成员绑定'));
+      }).catch(function (error) {
+        if (serial !== state.routeSerial) return;
+        clear(host);
+        host.appendChild(pageError(error, renderDirectory));
+      });
+    }
+
+    function simpleTable(title, headers, rows, emptyText) {
+      var card = el('section', { class: 'card' },
+        el('div', { class: 'card-head' }, el('h2', { class: 'card-title', text: title }))
+      );
+      if (!rows.length) {
+        card.appendChild(el('div', { class: 'empty', text: emptyText }));
+        return card;
+      }
+      var table = el('table');
+      var head = el('thead');
+      var headRow = el('tr');
+      headers.forEach(function (label) { headRow.appendChild(el('th', { text: label })); });
+      head.appendChild(headRow);
+      table.appendChild(head);
+      var tbody = el('tbody');
+      rows.forEach(function (row) {
+        var tr = el('tr');
+        row.forEach(function (cell) { tr.appendChild(el('td', { text: String(cell === undefined || cell === null ? '—' : cell) })); });
+        tbody.appendChild(tr);
+      });
+      table.appendChild(tbody);
+      card.appendChild(el('div', { class: 'table-wrap', style: { border: '0' } }, table));
+      return card;
+    }
+
+    function openImportModal() {
+      var input = el('textarea', {
+        class: 'textarea',
+        placeholder: '{"departments":[{"external_dept_id":"1","name":"研发部"}],"members":[{"external_dept_id":"1","wechat_userid":"zhangsan","user_id":1}]}'
+      });
+      input.rows = 12;
+      var errorNode = el('div', { class: 'form-error' });
+      openModal({
+        title: '导入通讯录快照',
+        body: el('div', { class: 'modal-form' },
+          el('p', { class: 'muted', text: '粘贴企微通讯录快照 JSON，包含 departments 与 members 数组。' }),
+          input,
+          errorNode
+        ),
+        confirmText: '导入',
+        onConfirm: function () {
+          clear(errorNode);
+          var payload;
+          try {
+            payload = JSON.parse(input.value);
+          } catch (error) {
+            errorNode.appendChild(el('div', { class: 'form-error', text: 'JSON 格式不正确' }));
+            return false;
+          }
+          return api('/api/v1/wecom/departments/import', { method: 'POST', body: payload }).then(function (data) {
+            toast('已导入 ' + number(data && data.departments, 0) + ' 个部门、' + number(data && data.members, 0) + ' 名成员', 'success');
+            renderDirectory();
+          }).catch(function (error) {
+            clear(errorNode);
+            errorNode.appendChild(el('div', { class: 'form-error', text: errorMessage(error) }));
+            return false;
+          });
+        }
+      });
+    }
+
+    function openBindModal() {
+      var userId = el('input', { class: 'input', type: 'number', min: '1', placeholder: '平台用户 ID' });
+      var wechatUserId = el('input', { class: 'input', placeholder: '企微成员 UserID' });
+      var unionid = el('input', { class: 'input', placeholder: 'UnionID（选填）' });
+      var errorNode = el('div', { class: 'form-error' });
+      openModal({
+        title: '绑定企微成员',
+        body: el('div', { class: 'modal-form' },
+          el('div', { class: 'field' }, el('label', { text: '平台用户 ID' }), userId),
+          el('div', { class: 'field' }, el('label', { text: '企微 UserID' }), wechatUserId),
+          el('div', { class: 'field' }, el('label', { text: 'UnionID' }), unionid),
+          errorNode
+        ),
+        confirmText: '绑定',
+        onConfirm: function () {
+          clear(errorNode);
+          if (Number(userId.value) <= 0 || !wechatUserId.value.trim()) {
+            errorNode.appendChild(el('div', { class: 'form-error', text: '请填写平台用户 ID 与企微 UserID' }));
+            return false;
+          }
+          var payload = { user_id: Number(userId.value), wechat_userid: wechatUserId.value.trim() };
+          if (unionid.value.trim() !== '') payload.unionid = unionid.value.trim();
+          return api('/api/v1/wecom/members', { method: 'POST', body: payload }).then(function () {
+            toast('成员已绑定', 'success');
+            renderDirectory();
+          }).catch(function (error) {
+            clear(errorNode);
+            errorNode.appendChild(el('div', { class: 'form-error', text: errorMessage(error) }));
+            return false;
+          });
+        }
+      });
+    }
+
+    function renderMessages() {
+      clear(host);
+      host.appendChild(loadingNode());
+      Promise.all([
+        api('/api/v1/surveys?per_page=100'),
+        api('/api/v1/wecom/departments'),
+        api('/api/v1/wecom/messages')
+      ]).then(function (results) {
+        if (serial !== state.routeSerial) return;
+        clear(host);
+        var surveyData = results[0];
+        var surveys = Array.isArray(surveyData) ? surveyData : (surveyData && Array.isArray(surveyData.items) ? surveyData.items : []);
+        var departments = Array.isArray(results[1]) ? results[1] : [];
+        var messages = Array.isArray(results[2]) ? results[2] : [];
+        var surveySelect = el('select', { class: 'select' });
+        surveys.forEach(function (item) {
+          surveySelect.appendChild(el('option', { value: String(item.id), text: toText(item.title) || ('问卷 ' + item.id) }));
+        });
+        var typeSelect = el('select', { class: 'select' });
+        [['invite', '邀请投放'], ['remind', '催填提醒'], ['result', '结果通知']].forEach(function (pair) {
+          typeSelect.appendChild(el('option', { value: pair[0], text: pair[1] }));
+        });
+        var departmentSelect = el('select', { class: 'select' });
+        departmentSelect.appendChild(el('option', { value: '', text: '指定成员' }));
+        departments.forEach(function (item) {
+          departmentSelect.appendChild(el('option', { value: String(item.id), text: toText(item.name) || ('部门 ' + item.id) }));
+        });
+        var userId = el('input', { class: 'input', type: 'number', min: '1', placeholder: '平台用户 ID' });
+        var templateCode = el('input', { class: 'input', value: 'invite', placeholder: '模板编码' });
+        var content = el('textarea', { class: 'textarea', placeholder: '消息内容（选填）' });
+        var errorNode = el('div', { class: 'form-error' });
+        var queue = el('button', { class: 'button button--primary', type: 'button', text: '加入发送队列' });
+        queue.addEventListener('click', function () {
+          clear(errorNode);
+          if (!surveySelect.value) {
+            errorNode.appendChild(el('div', { class: 'form-error', text: '请先选择问卷' }));
+            return;
+          }
+          var payload = {
+            survey_id: Number(surveySelect.value),
+            msg_type: typeSelect.value,
+            template_code: templateCode.value.trim() || typeSelect.value,
+            content: content.value.trim()
+          };
+          if (departmentSelect.value) payload.department_id = Number(departmentSelect.value);
+          else if (Number(userId.value) > 0) payload.user_id = Number(userId.value);
+          else {
+            errorNode.appendChild(el('div', { class: 'form-error', text: '请选择部门或填写平台用户 ID' }));
+            return;
+          }
+          api('/api/v1/wecom/messages', { method: 'POST', body: payload }).then(function () {
+            toast('消息已加入队列', 'success');
+            renderMessages();
+          }).catch(function (error) {
+            clear(errorNode);
+            errorNode.appendChild(el('div', { class: 'form-error', text: errorMessage(error) }));
+          });
+        });
+        host.appendChild(el('section', { class: 'card' },
+          el('div', { class: 'card-head' }, el('h2', { class: 'card-title', text: '新建投放任务' })),
+          el('div', { class: 'card-body' },
+            el('div', { class: 'form-grid' },
+              el('div', { class: 'field' }, el('label', { text: '问卷' }), surveySelect),
+              el('div', { class: 'field' }, el('label', { text: '消息类型' }), typeSelect),
+              el('div', { class: 'field' }, el('label', { text: '投放部门' }), departmentSelect),
+              el('div', { class: 'field' }, el('label', { text: '或指定用户 ID' }), userId),
+              el('div', { class: 'field field--grow' }, el('label', { text: '模板编码' }), templateCode),
+              el('div', { class: 'field field--grow' }, el('label', { text: '消息内容' }), content)
+            ),
+            errorNode,
+            el('div', { class: 'toolbar-actions' }, queue)
+          )
+        ));
+
+        var table = el('table');
+        var head = el('thead');
+        var headRow = el('tr');
+        ['问卷', '类型', '用户', '状态', '尝试', '创建时间', '操作'].forEach(function (label) {
+          headRow.appendChild(el('th', { text: label }));
+        });
+        head.appendChild(headRow);
+        table.appendChild(head);
+        var tbody = el('tbody');
+        var labels = { pending: '待发送', sent: '已发送', failed: '失败' };
+        messages.forEach(function (item) {
+          var actions = el('div', { class: 'cell-actions' });
+          actions.appendChild(el('button', {
+            class: 'button button--small', type: 'button', text: '发送',
+            onclick: function () {
+              return api('/api/v1/wecom/messages/' + item.id + '/send', { method: 'POST' }).then(function (result) {
+                toast('发送结果：' + labels[(result && result.status) || item.status], (result && result.status) === 'sent' ? 'success' : 'warning');
+                renderMessages();
+              });
+            }
+          }));
+          tbody.appendChild(el('tr', {},
+            el('td', { text: toText(item.survey_title) || ('问卷 ' + item.survey_id) }),
+            el('td', { text: toText(item.msg_type) }),
+            el('td', { text: '用户 ' + item.user_id }),
+            el('td', { text: labels[item.status] || toText(item.status) }),
+            el('td', { text: String(number(item.attempts, 0)) }),
+            el('td', { class: 'muted', text: formatDate(item.created_at) }),
+            el('td', {}, actions)
+          ));
+        });
+        table.appendChild(tbody);
+        var listCard = el('section', { class: 'card' },
+          el('div', { class: 'card-head' }, el('h2', { class: 'card-title', text: '消息任务' })),
+          el('div', messages.length ? el('div', { class: 'table-wrap', style: { border: '0' } }, table) : el('div', { class: 'empty', text: '暂无消息任务' }))
+        );
+        host.appendChild(listCard);
+      }).catch(function (error) {
+        if (serial !== state.routeSerial) return;
+        clear(host);
+        host.appendChild(pageError(error, renderMessages));
+      });
+    }
+
+    load();
+  }
+
+  /* ---------- 可信链与 AI ---------- */
+
+  function renderInsights(content, serial) {
+    var tabs = el('div', { class: 'toolbar' });
+    var host = el('div');
+    var tabButtons = {};
+    var selectedSurveyId = 0;
+    [
+      { key: 'chain', label: '可信链' },
+      { key: 'ai', label: '智能分析' },
+      { key: 'events', label: '用户洞察' }
+    ].forEach(function (tab) {
+      var button = el('button', { type: 'button', class: 'button button--small', text: tab.label });
+      button.addEventListener('click', function () {
+        state.insightsTab = tab.key;
+        load();
+      });
+      tabButtons[tab.key] = button;
+      tabs.appendChild(button);
+    });
+    content.appendChild(tabs);
+    content.appendChild(host);
+
+    function drawTabs() {
+      Object.keys(tabButtons).forEach(function (key) {
+        tabButtons[key].className = 'button button--small' + (state.insightsTab === key ? ' button--primary' : '');
+      });
+    }
+
+    function load() {
+      drawTabs();
+      api('/api/v1/surveys?per_page=100').then(function (data) {
+        if (serial !== state.routeSerial) return;
+        var surveys = Array.isArray(data) ? data : (data && Array.isArray(data.items) ? data.items : []);
+        if (!selectedSurveyId && surveys.length) selectedSurveyId = Number(surveys[0].id);
+        if (state.insightsTab === 'chain') renderChain(surveys);
+        else if (state.insightsTab === 'ai') renderAi(surveys);
+        else renderEvents();
+      }).catch(function (error) {
+        if (serial !== state.routeSerial) return;
+        clear(host);
+        host.appendChild(pageError(error, load));
+      });
+    }
+
+    function surveySelect(surveys, onChange) {
+      var select = el('select', { class: 'select' });
+      surveys.forEach(function (item) {
+        var option = el('option', { value: String(item.id), text: toText(item.title) || ('问卷 ' + item.id) });
+        if (Number(item.id) === selectedSurveyId) option.selected = true;
+        select.appendChild(option);
+      });
+      select.addEventListener('change', function () {
+        selectedSurveyId = Number(select.value);
+        onChange();
+      });
+      return select;
+    }
+
+    function renderChain(surveys) {
+      clear(host);
+      host.appendChild(loadingNode());
+      if (!selectedSurveyId) {
+        clear(host);
+        host.appendChild(el('div', { class: 'card' }, el('div', { class: 'empty', text: '暂无问卷' })));
+        return;
+      }
+      api('/api/v1/trust/surveys/' + selectedSurveyId + '/chain').then(function (data) {
+        if (serial !== state.routeSerial) return;
+        clear(host);
+        var toolbar = el('div', { class: 'toolbar' }, surveySelect(surveys, function () { renderChain(surveys); }));
+        host.appendChild(toolbar);
+        var summary = el('div', { class: 'stat-grid' },
+          el('div', { class: 'stat-card' }, el('div', { class: 'label', text: '链状态' }),
+            el('div', { class: 'value', text: data && data.valid ? '有效' : '异常' }), el('div', { class: 'meta', text: '重新计算哈希与链接关系' })),
+          el('div', { class: 'stat-card' }, el('div', { class: 'label', text: '区块数量' }),
+            el('div', { class: 'value', text: String(number(data && data.block_count, 0)) }), el('div', { class: 'meta', text: '仅记录非敏感元数据' })),
+          el('div', { class: 'stat-card' }, el('div', { class: 'label', text: '当前链根' }),
+            el('div', { class: 'value value--hash', text: toText(data && data.root_hash).slice(0, 16) + '…' }), el('div', { class: 'meta', text: toText(data && data.root_hash) }))
+        );
+        host.appendChild(summary);
+
+        var anchorType = el('select', { class: 'select' });
+        [['object_storage', '对象存储'], ['email', '邮件存证'], ['worm', 'WORM 归档'], ['chain', '链上存证']].forEach(function (pair) {
+          anchorType.appendChild(el('option', { value: pair[0], text: pair[1] }));
+        });
+        var anchorRef = el('input', { class: 'input', placeholder: '版本 ID / 邮件 ID / 交易哈希' });
+        var anchorButton = el('button', { class: 'button button--primary', type: 'button', text: '提交存证' });
+        anchorButton.addEventListener('click', function () {
+          if (!anchorRef.value.trim()) { toast('请填写存证引用', 'warning'); return; }
+          api('/api/v1/trust/surveys/' + selectedSurveyId + '/anchor', {
+            method: 'POST',
+            body: { anchor_type: anchorType.value, anchor_ref: anchorRef.value.trim() }
+          }).then(function () {
+            toast('链根已存证', 'success');
+            renderChain(surveys);
+          });
+        });
+        host.appendChild(el('section', { class: 'card' },
+          el('div', { class: 'card-head' }, el('h2', { class: 'card-title', text: '链根存证' })),
+          el('div', { class: 'card-body' }, el('div', { class: 'toolbar' },
+            el('div', { class: 'field' }, el('label', { text: '存证方式' }), anchorType),
+            el('div', { class: 'field field--grow' }, el('label', { text: '存证引用' }), anchorRef),
+            el('div', { class: 'toolbar-actions' }, anchorButton)
+          ))
+        ));
+
+        var blocks = (data && data.blocks) || [];
+        var table = el('table');
+        var head = el('thead');
+        var headRow = el('tr');
+        ['序号', '类型', '引用', '前序哈希', '区块哈希', '时间'].forEach(function (label) {
+          headRow.appendChild(el('th', { text: label }));
+        });
+        head.appendChild(headRow);
+        table.appendChild(head);
+        var tbody = el('tbody');
+        blocks.forEach(function (block) {
+          tbody.appendChild(el('tr', {},
+            el('td', { text: String(block.block_index) }),
+            el('td', { text: toText(block.block_type) }),
+            el('td', { text: String(block.ref_id || '—') }),
+            el('td', { class: 'muted', text: toText(block.prev_hash).slice(0, 12) + '…' }),
+            el('td', { class: 'muted', text: toText(block.block_hash).slice(0, 12) + '…' }),
+            el('td', { text: formatDate(block.occurred_at) })
+          ));
+        });
+        table.appendChild(tbody);
+        host.appendChild(el('section', { class: 'card' },
+          el('div', { class: 'card-head' }, el('h2', { class: 'card-title', text: '链上区块' })),
+          el('div', blocks.length ? el('div', { class: 'table-wrap', style: { border: '0' } }, table) : el('div', { class: 'empty', text: '暂无区块，发布问卷或提交答卷后自动生成' }))
+        ));
+      }).catch(function (error) {
+        if (serial !== state.routeSerial) return;
+        clear(host);
+        host.appendChild(pageError(error, function () { renderChain(surveys); }));
+      });
+    }
+
+    function renderAi(surveys) {
+      clear(host);
+      host.appendChild(loadingNode());
+      var surveyId = selectedSurveyId || (surveys.length ? Number(surveys[0].id) : 0);
+      Promise.all([
+        api('/api/v1/ai/templates'),
+        api('/api/v1/ai/tasks?survey_id=' + surveyId),
+        api('/api/v1/ai/reports?survey_id=' + surveyId)
+      ]).then(function (results) {
+        if (serial !== state.routeSerial) return;
+        clear(host);
+        var templates = Array.isArray(results[0]) ? results[0] : [];
+        var tasks = Array.isArray(results[1]) ? results[1] : [];
+        var reports = Array.isArray(results[2]) ? results[2] : [];
+        host.appendChild(el('div', { class: 'toolbar' }, surveySelect(surveys, function () { renderAi(surveys); })));
+
+        var typeSelect = el('select', { class: 'select' });
+        templates.forEach(function (item) {
+          typeSelect.appendChild(el('option', { value: toText(item.type), text: toText(item.name) || toText(item.type) }));
+        });
+        var createButton = el('button', { class: 'button button--primary', type: 'button', text: '生成分析' });
+        createButton.addEventListener('click', function () {
+          api('/api/v1/ai/tasks', {
+            method: 'POST',
+            body: { survey_id: surveyId, type: typeSelect.value }
+          }).then(function () {
+            toast('分析任务已创建', 'success');
+            renderAi(surveys);
+          });
+        });
+        host.appendChild(el('section', { class: 'card' },
+          el('div', { class: 'card-head' }, el('h2', { class: 'card-title', text: '本地规则分析' }), el('span', { class: 'muted', text: '不上传答卷明文' })),
+          el('div', { class: 'card-body' }, el('div', { class: 'toolbar' },
+            el('div', { class: 'field' }, el('label', { text: '分析模板' }), typeSelect),
+            el('div', { class: 'toolbar-actions' }, createButton)
+          ))
+        ));
+
+        var taskTable = el('table');
+        var taskHead = el('tr');
+        ['任务', '类型', '状态', '创建时间', '操作'].forEach(function (label) { taskHead.appendChild(el('th', { text: label })); });
+        var thead = el('thead');
+        thead.appendChild(taskHead);
+        taskTable.appendChild(thead);
+        var tbody = el('tbody');
+        tasks.forEach(function (task) {
+          var action = el('div', { class: 'cell-actions' });
+          action.appendChild(el('button', {
+            class: 'button button--small', type: 'button',
+            text: task.status === 'success' ? '查看报告' : '运行分析',
+            onclick: function () {
+              api('/api/v1/ai/tasks/' + task.id + '/run', { method: 'POST' }).then(function () {
+                toast('分析已完成', 'success');
+                renderAi(surveys);
+              });
+            }
+          }));
+          tbody.appendChild(el('tr', {},
+            el('td', { text: '#' + task.id }),
+            el('td', { text: toText(task.type) }),
+            el('td', { text: toText(task.status) }),
+            el('td', { class: 'muted', text: formatDate(task.created_at) }),
+            el('td', {}, action)
+          ));
+        });
+        taskTable.appendChild(tbody);
+        host.appendChild(el('section', { class: 'card' },
+          el('div', { class: 'card-head' }, el('h2', { class: 'card-title', text: '分析任务' })),
+          el('div', tasks.length ? el('div', { class: 'table-wrap', style: { border: '0' } }, taskTable) : el('div', { class: 'empty', text: '暂无分析任务' }))
+        ));
+
+        var reportCard = el('section', { class: 'card' },
+          el('div', { class: 'card-head' }, el('h2', { class: 'card-title', text: '分析报告' }))
+        );
+        if (!reports.length) reportCard.appendChild(el('div', { class: 'empty', text: '暂无分析报告' }));
+        reports.slice(0, 5).forEach(function (report) {
+          var content = jsonSafeParse(report.content_json) || {};
+          var list = el('div', { class: 'list' });
+          (content.highlights || []).forEach(function (line) {
+            list.appendChild(el('div', { class: 'list-item' }, el('span', { text: toText(line) })));
+          });
+          (content.recommendations || []).forEach(function (line) {
+            list.appendChild(el('div', { class: 'list-item' }, el('span', { class: 'muted', text: toText(line) })));
+          });
+          reportCard.appendChild(el('div', { class: 'card-body' },
+            el('h3', { text: toText(report.title) || '分析报告' }), list
+          ));
+        });
+        host.appendChild(reportCard);
+      }).catch(function (error) {
+        if (serial !== state.routeSerial) return;
+        clear(host);
+        host.appendChild(pageError(error, function () { renderAi(surveys); }));
+      });
+    }
+
+    function renderEvents() {
+      clear(host);
+      host.appendChild(loadingNode());
+      api('/api/v1/insights/overview').then(function (data) {
+        if (serial !== state.routeSerial) return;
+        clear(host);
+        host.appendChild(el('div', { class: 'stat-grid' },
+          el('div', { class: 'stat-card' }, el('div', { class: 'label', text: '用户画像' }), el('div', { class: 'value', text: String(number(data && data.profile_count, 0)) }), el('div', { class: 'meta', text: '去重后的用户档案' })),
+          el('div', { class: 'stat-card' }, el('div', { class: 'label', text: '行为事件' }), el('div', { class: 'value', text: String(number(data && data.event_count, 0)) }), el('div', { class: 'meta', text: '按 event_id 幂等去重' })),
+          el('div', { class: 'stat-card' }, el('div', { class: 'label', text: '用户分群' }), el('div', { class: 'value', text: String((data && data.segments && data.segments.length) || 0) }), el('div', { class: 'meta', text: '团队内已配置分群' }))
+        ));
+
+        var eventId = el('input', { class: 'input', placeholder: '例如 event-2026-12-01-001' });
+        var eventName = el('input', { class: 'input', placeholder: '例如 survey_view' });
+        var externalId = el('input', { class: 'input', placeholder: '用户外部 ID（选填）' });
+        var properties = el('textarea', { class: 'textarea', placeholder: '{"source":"admin"}' });
+        var record = el('button', { class: 'button button--primary', type: 'button', text: '记录事件' });
+        record.addEventListener('click', function () {
+          if (!eventId.value.trim() || !eventName.value.trim()) { toast('请填写事件 ID 与事件名称', 'warning'); return; }
+          var payload = { event_id: eventId.value.trim(), event_name: eventName.value.trim() };
+          if (externalId.value.trim()) payload.external_id = externalId.value.trim();
+          var parsed = jsonSafeParse(properties.value);
+          if (parsed) payload.properties = parsed;
+          api('/api/v1/insights/events', { method: 'POST', body: payload }).then(function () {
+            toast('事件已记录', 'success');
+            renderEvents();
+          });
+        });
+        host.appendChild(el('section', { class: 'card' },
+          el('div', { class: 'card-head' }, el('h2', { class: 'card-title', text: '记录行为事件' })),
+          el('div', { class: 'card-body' }, el('div', { class: 'form-grid' },
+            el('div', { class: 'field' }, el('label', { text: '事件 ID' }), eventId),
+            el('div', { class: 'field' }, el('label', { text: '事件名称' }), eventName),
+            el('div', { class: 'field' }, el('label', { text: '外部用户 ID' }), externalId),
+            el('div', { class: 'field field--grow' }, el('label', { text: '属性 JSON' }), properties)
+          ), el('div', { class: 'toolbar-actions' }, record))
+        ));
+
+        var top = (data && data.top_events) || [];
+        var list = el('section', { class: 'card' },
+          el('div', { class: 'card-head' }, el('h2', { class: 'card-title', text: '高频事件' }))
+        );
+        if (!top.length) list.appendChild(el('div', { class: 'empty', text: '暂无行为事件' }));
+        top.forEach(function (item) {
+          list.appendChild(el('div', { class: 'list-item' },
+            el('span', { text: toText(item.label) }),
+            el('strong', { text: String(number(item.value, 0)) })
+          ));
+        });
+        host.appendChild(list);
+      }).catch(function (error) {
+        if (serial !== state.routeSerial) return;
+        clear(host);
+        host.appendChild(pageError(error, renderEvents));
+      });
+    }
+
+    function jsonSafeParse(value) {
+      try {
+        if (!String(value || '').trim()) return null;
+        return JSON.parse(value);
+      } catch (error) {
+        return null;
+      }
+    }
+
+    load();
+  }
+
+  /* ---------- 租户中心 ---------- */
+
+  var TENANT_ROLE_LABELS = {
+    viewer: '查看者',
+    analyst: '分析员',
+    editor: '编辑者',
+    owner: '所有者'
+  };
+
+  var TENANT_MODE_LABELS = {
+    open: '开放注册',
+    closed: '关闭注册',
+    invite: '邀请注册',
+    link: '指定链接注册'
+  };
+
+  function tenantRoleLabel(role) {
+    return TENANT_ROLE_LABELS[role] || toText(role) || '查看者';
+  }
+
+  function tenantBadge(status) {
+    return el('span', {
+      class: 'badge badge--' + (Number(status) === 1 ? 'published' : 'draft'),
+      text: Number(status) === 1 ? '启用' : '禁用'
+    });
+  }
+
+  function renderTenant(content, serial) {
+    if (!state.user || state.user.is_platform_admin !== true) {
+      content.appendChild(el('div', { class: 'empty' },
+        el('strong', { text: '无权访问' }),
+        el('p', { text: '仅平台管理员可以访问租户中心，管理员由环境变量 PLATFORM_ADMIN_USERNAMES 指定。' })
+      ));
+      return;
+    }
+
+    var tabsHost = el('div', { class: 'toolbar' });
+    var host = el('div');
+    content.appendChild(tabsHost);
+    content.appendChild(host);
+    var activeTab = 'settings';
+    var platformTeams = [];
+    var platformUsers = [];
+    var platformMembers = [];
+
+    function renderTabs() {
+      clear(tabsHost);
+      [
+        { key: 'settings', label: '平台设置' },
+        { key: 'users', label: '用户管理' },
+        { key: 'teams', label: '团队管理' },
+        { key: 'advanced', label: '高级功能' },
+        { key: 'members', label: '成员管理' }
+      ].forEach(function (item) {
+        tabsHost.appendChild(el('button', {
+          class: 'button button--small' + (activeTab === item.key ? ' button--primary' : ''),
+          type: 'button',
+          text: item.label,
+          onclick: function () { activeTab = item.key; load(); }
+        }));
+      });
+    }
+
+    function load() {
+      renderTabs();
+      clear(host);
+      host.appendChild(loadingNode());
+      api('/api/v1/tenant').then(function (data) {
+        if (serial !== state.routeSerial) return;
+        clear(host);
+        var payload = data || {};
+        platformTeams = Array.isArray(payload.teams) ? payload.teams : [];
+        platformUsers = Array.isArray(payload.users) ? payload.users : [];
+        platformMembers = Array.isArray(payload.members) ? payload.members : [];
+        if (activeTab === 'settings') host.appendChild(renderSettings(payload.settings || {}));
+        else if (activeTab === 'users') host.appendChild(renderUsers(Array.isArray(payload.users) ? payload.users : [], load));
+        else if (activeTab === 'teams') host.appendChild(renderTeams(Array.isArray(payload.teams) ? payload.teams : [], load));
+        else if (activeTab === 'advanced') host.appendChild(renderAdvanced(Array.isArray(payload.teams) ? payload.teams : [], load));
+        else if (activeTab === 'members') host.appendChild(renderMembers(Array.isArray(payload.members) ? payload.members : [], load));
+      }).catch(function (error) {
+        if (serial !== state.routeSerial) return;
+        clear(host);
+        host.appendChild(pageError(error, load));
+      });
+    }
+
+    function renderSettings(settings) {
+      var card = el('div', { class: 'card' });
+      var body = el('div', { class: 'card-body' });
+      var siteName = el('input', { class: 'input', type: 'text', value: settings.site_name || '' });
+      var mode = el('select', { class: 'select' });
+      Object.keys(TENANT_MODE_LABELS).forEach(function (key) {
+        var option = el('option', { value: key, text: TENANT_MODE_LABELS[key] });
+        if (settings.registration_mode === key) option.selected = true;
+        mode.appendChild(option);
+      });
+
+      var theme = settings.answer_theme && typeof settings.answer_theme === 'object' ? settings.answer_theme : {};
+      var themeInputs = {};
+      [
+        { key: 'background_color', label: '背景色' },
+        { key: 'font_family', label: '字体' },
+        { key: 'font_size', label: '字体大小' },
+        { key: 'color', label: '字体颜色' },
+        { key: 'letter_spacing', label: '字间距' },
+        { key: 'text_align', label: '对齐方式' }
+      ].forEach(function (item) {
+        themeInputs[item.key] = el('input', { class: 'input', type: 'text', value: theme[item.key] || '' });
+        body.appendChild(el('div', { class: 'field' }, el('label', { text: item.label }), themeInputs[item.key]));
+      });
+
+      var save = el('button', {
+        class: 'button button--primary',
+        type: 'button',
+        text: '保存平台设置',
+        onclick: function () {
+          var values = {};
+          Object.keys(themeInputs).forEach(function (key) { values[key] = themeInputs[key].value.trim(); });
+          return api('/api/v1/tenant/settings', {
+            method: 'PUT',
+            body: { site_name: siteName.value.trim(), registration_mode: mode.value, answer_theme: values }
+          }).then(function () {
+            toast('平台设置已保存', 'success');
+            load();
+          });
+        }
+      });
+      card.appendChild(el('div', { class: 'card-head' }, el('h3', { text: '平台设置' })));
+      body.insertBefore(el('div', { class: 'field' }, el('label', { text: '平台名称' }), siteName), body.firstChild);
+      body.insertBefore(el('div', { class: 'field' }, el('label', { text: '注册方式' }), mode), themeInputs.background_color.parentNode);
+      body.appendChild(save);
+      card.appendChild(body);
+      return card;
+    }
+
+    function renderUsers(items, reload) {
+      var card = el('div', { class: 'card' });
+      var toolbar = el('div', { class: 'toolbar' });
+      toolbar.appendChild(el('button', {
+        class: 'button button--primary',
+        type: 'button',
+        text: '新增用户',
+        onclick: function () { openUserModal(null, reload); }
+      }));
+      card.appendChild(el('div', { class: 'card-head' }, el('h3', { text: '全平台用户' }), toolbar));
+      if (!items.length) {
+        card.appendChild(el('div', { class: 'empty', text: '平台暂无用户' }));
+        return card;
+      }
+      var wrap = el('div', { class: 'table-wrap', style: { border: '0' } });
+      var table = el('table');
+      var tbody = el('tbody');
+      items.forEach(function (item) {
+        var actions = el('div', { class: 'cell-actions' },
+          el('button', {
+            class: 'button button--small',
+            type: 'button',
+            text: '编辑',
+            onclick: function () { openUserModal(item, reload); }
+          })
+        );
+        if (Number(item.status) === 1) {
+          actions.appendChild(el('button', {
+            class: 'button button--small button--danger',
+            type: 'button',
+            text: '禁用',
+            onclick: function () {
+              confirmModal('禁用用户', '确定禁用「' + toText(item.username) + '」吗？', function () {
+                return api('/api/v1/tenant/users/' + item.id, { method: 'PUT', body: { status: 0 } }).then(function () {
+                  toast('用户已禁用', 'success');
+                  reload();
+                });
+              }, true);
+            }
+          }));
+        } else {
+          actions.appendChild(el('button', {
+            class: 'button button--small',
+            type: 'button',
+            text: '启用',
+            onclick: function () {
+              return api('/api/v1/tenant/users/' + item.id, { method: 'PUT', body: { status: 1 } }).then(function () {
+                toast('用户已启用', 'success');
+                reload();
+              });
+            }
+          }));
+        }
+        tbody.appendChild(el('tr', {},
+          el('td', { class: 'cell-title' }, el('strong', { text: toText(item.username) }), el('small', { text: 'ID ' + item.id })),
+          el('td', { text: toText(item.real_name || '—') }),
+          el('td', { text: toText(item.email || item.phone || '—') }),
+          el('td', { text: String(item.team_count || 0) + ' 个团队' }),
+          el('td', {}, tenantBadge(item.status)),
+          el('td', {}, actions)
+        ));
+      });
+      table.appendChild(tbody);
+      wrap.appendChild(table);
+      card.appendChild(wrap);
+      return card;
+    }
+
+    function openUserModal(user, reload) {
+      var editing = !!user;
+      var username = el('input', { class: 'input', type: 'text', value: user ? user.username : '', disabled: editing });
+      var realName = el('input', { class: 'input', type: 'text', value: user ? (user.real_name || '') : '' });
+      var email = el('input', { class: 'input', type: 'email', value: user ? (user.email || '') : '' });
+      var phone = el('input', { class: 'input', type: 'text', value: user ? (user.phone || '') : '' });
+      var password = el('input', { class: 'input', type: 'password', placeholder: editing ? '留空表示不修改' : '至少 6 位' });
+      var team = el('select', { class: 'select' });
+      team.appendChild(el('option', { value: '', text: '不加入团队（可在成员管理中分配）' }));
+      platformTeams.forEach(function (item) {
+        team.appendChild(el('option', { value: item.id, text: toText(item.name) || ('团队 ' + item.id) }));
+      });
+      var role = el('select', { class: 'select' });
+      Object.keys(TENANT_ROLE_LABELS).forEach(function (key) {
+        role.appendChild(el('option', { value: key, text: TENANT_ROLE_LABELS[key] }));
+      });
+      openModal({
+        title: editing ? '编辑平台用户' : '新增平台用户',
+        wide: true,
+        body: el('div', { class: 'modal-form' },
+          el('div', { class: 'field' }, el('label', { text: '用户名' }), username),
+          el('div', { class: 'field' }, el('label', { text: '姓名' }), realName),
+          el('div', { class: 'field' }, el('label', { text: '邮箱' }), email),
+          el('div', { class: 'field' }, el('label', { text: '手机号' }), phone),
+          el('div', { class: 'field' }, el('label', { text: '密码' }), password),
+          editing ? el('div') : el('div', { class: 'field' }, el('label', { text: '加入团队（选填）' }), team),
+          editing ? el('div') : el('div', { class: 'field' }, el('label', { text: '团队角色' }), role)
+        ),
+        confirmText: editing ? '保存' : '创建',
+        onConfirm: function () {
+          var body = {
+            username: username.value.trim(),
+            real_name: realName.value.trim(),
+            email: email.value.trim(),
+            phone: phone.value.trim()
+          };
+          if (password.value !== '') body.password = password.value;
+          if (!editing && team.value) {
+            body.team_id = Number(team.value);
+            body.role = role.value;
+          }
+          return api(editing ? '/api/v1/tenant/users/' + user.id : '/api/v1/tenant/users', {
+            method: editing ? 'PUT' : 'POST',
+            body: body
+          }).then(function () {
+            toast(editing ? '用户已更新' : '用户已创建', 'success');
+            reload();
+          });
+        }
+      });
+    }
+
+    function renderTeams(items, reload) {
+      var card = el('div', { class: 'card' });
+      var toolbar = el('div', { class: 'toolbar' });
+      toolbar.appendChild(el('button', {
+        class: 'button button--primary',
+        type: 'button',
+        text: '新建团队',
+        onclick: function () { openTeamModal(reload); }
+      }));
+      toolbar.appendChild(el('button', {
+        class: 'button button--small',
+        type: 'button',
+        text: '合并团队',
+        onclick: function () { openMergeTeamModal(reload); }
+      }));
+      toolbar.appendChild(el('button', {
+        class: 'button button--small',
+        type: 'button',
+        text: '拆分团队',
+        onclick: function () { openSplitTeamModal(reload); }
+      }));
+      card.appendChild(el('div', { class: 'card-head' }, el('h3', { text: '全平台团队' }), toolbar));
+      if (!items.length) {
+        card.appendChild(el('div', { class: 'empty', text: '平台暂无团队' }));
+        return card;
+      }
+      var wrap = el('div', { class: 'table-wrap', style: { border: '0' } });
+      var table = el('table');
+      var tbody = el('tbody');
+      items.forEach(function (item) {
+        tbody.appendChild(el('tr', {},
+          el('td', { class: 'cell-title' }, el('strong', { text: toText(item.name) }), el('small', { text: 'ID ' + item.id })),
+          el('td', { text: Number(item.owner_id) > 0 ? toText(item.owner_name || ('用户 ' + item.owner_id)) : '—' }),
+          el('td', { text: String(item.member_count || 0) + ' 人' }),
+          el('td', { text: state.team && String(item.id) === String(state.team.id) ? '当前团队' : '—' }),
+          el('td', {}, el('button', {
+            class: 'button button--small',
+            type: 'button',
+            text: '重命名',
+            onclick: function () { openTeamModal(reload, item); }
+          }))
+        ));
+      });
+      table.appendChild(tbody);
+      wrap.appendChild(table);
+      card.appendChild(wrap);
+      return card;
+    }
+
+    function renderAdvanced(items, reload) {
+      var card = el('div', { class: 'card' });
+      card.appendChild(el('div', { class: 'card-head' }, el('h3', { text: '高级功能' })));
+      card.appendChild(el('div', { class: 'card-body' },
+        el('p', { class: 'card-subtitle', text: '高级团队可使用企微投放与考试模式。勾选后团队管理员才可在团队中心配置；企微回调地址固定并自动拼接团队 ID。' })
+      ));
+      if (!items.length) {
+        card.appendChild(el('div', { class: 'empty', text: '平台暂无团队' }));
+        return card;
+      }
+      var wrap = el('div', { class: 'table-wrap', style: { border: '0' } });
+      var table = el('table');
+      var tbody = el('tbody');
+      items.forEach(function (item) {
+        var enabledNow = item.advanced_enabled === true || item.advanced_enabled === 1;
+        var checkbox = el('input', { type: 'checkbox', checked: enabledNow });
+        checkbox.addEventListener('change', function () {
+          var enabled = checkbox.checked;
+          checkbox.disabled = true;
+          api('/api/v1/tenant/teams/' + item.id, {
+            method: 'PUT',
+            body: { name: item.name, advanced_enabled: enabled }
+          }).then(function () {
+            if (state.team && String(state.team.id) === String(item.id)) {
+              state.team.advanced_enabled = enabled;
+              state.team.wecom_enabled = enabled;
+              syncAdvancedNav();
+            }
+            toast(enabled ? '高级功能已开通' : '高级功能已关闭', 'success');
+            reload();
+          }).catch(function (error) {
+            checkbox.checked = !enabled;
+            toast(errorMessage(error), 'error');
+          }).then(function () {
+            checkbox.disabled = false;
+          });
+        });
+        tbody.appendChild(el('tr', {},
+          el('td', { class: 'cell-title' }, el('strong', { text: toText(item.name) }), el('small', { text: 'ID ' + item.id })),
+          el('td', {}, el('label', { class: 'checkbox-line' }, checkbox, el('span', { text: '高级团队（企微投放、考试模式）' }))),
+          el('td', {}, el('span', { class: 'muted', text: '/api/v1/wecom/callback/' + item.id })),
+          el('td', {}, tenantBadge(enabledNow ? 1 : 0))
+        ));
+      });
+      table.appendChild(tbody);
+      wrap.appendChild(table);
+      card.appendChild(wrap);
+      return card;
+    }
+
+    function openTeamModal(reload, team) {
+      var name = el('input', { class: 'input', type: 'text', value: team ? team.name : '', placeholder: '团队名称' });
+      var owner = el('select', { class: 'select' });
+      platformUsers.forEach(function (item) {
+        var option = el('option', { value: item.id, text: toText(item.username) || ('用户 ' + item.id) });
+        if (team ? String(item.id) === String(team.owner_id) : Number(item.id) === Number(state.user && state.user.id)) option.selected = true;
+        owner.appendChild(option);
+      });
+      openModal({
+        title: team ? '重命名团队' : '新建团队',
+        wide: !team,
+        body: el('div', { class: 'modal-form' },
+          el('div', { class: 'field' }, el('label', { text: '团队名称' }), name),
+          team ? el('div') : el('div', { class: 'field' }, el('label', { text: '所有者' }), owner)
+        ),
+        confirmText: team ? '保存' : '创建',
+        onConfirm: function () {
+          var body = { name: name.value.trim() };
+          if (!team && owner.value) body.owner_id = Number(owner.value);
+          return api(team ? '/api/v1/tenant/teams/' + team.id : '/api/v1/tenant/teams', {
+            method: team ? 'PUT' : 'POST',
+            body: body
+          }).then(function () {
+            toast(team ? '团队已更新' : '团队已创建', 'success');
+            reload();
+          });
+        }
+      });
+    }
+
+    function openMergeTeamModal(reload) {
+      var source = el('select', { class: 'select' });
+      var target = el('select', { class: 'select' });
+      platformTeams.forEach(function (item) {
+        source.appendChild(el('option', { value: item.id, text: toText(item.name) || ('团队 ' + item.id) }));
+      });
+      function refreshTarget() {
+        clear(target);
+        platformTeams.forEach(function (item) {
+          if (String(item.id) === String(source.value)) return;
+          target.appendChild(el('option', { value: item.id, text: toText(item.name) || ('团队 ' + item.id) }));
+        });
+      }
+      source.addEventListener('change', refreshTarget);
+      refreshTarget();
+      var includeData = el('input', { type: 'checkbox' });
+      var keepSource = el('input', { type: 'checkbox' });
+      includeData.checked = true;
+      keepSource.checked = true;
+      openModal({
+        title: '合并团队',
+        wide: true,
+        body: el('div', { class: 'modal-form' },
+          el('div', { class: 'field' }, el('label', { text: '源团队（并入后清空成员）' }), source),
+          el('div', { class: 'field' }, el('label', { text: '目标团队' }), target),
+          el('div', { class: 'field' }, el('label', { text: '选项' }),
+            el('label', { class: 'checkbox-line' }, includeData, el('span', { text: '合并问卷与附件数据' })),
+            el('label', { class: 'checkbox-line' }, keepSource, el('span', { text: '保留源团队空壳' }))
+          ),
+          el('p', { class: 'card-subtitle', text: '不勾选数据合并时仅转移成员；不保留源团队时必须已完成数据迁移且无残留。唯一键冲突会跳过并阻止删除源团队。' })
+        ),
+        confirmText: '合并',
+        onConfirm: function () {
+          if (!source.value || !target.value) {
+            toast('请选择源团队和目标团队', 'warning');
+            return Promise.resolve();
+          }
+          return api('/api/v1/tenant/teams/merge', {
+            method: 'POST',
+            body: {
+              source_team_id: Number(source.value),
+              target_team_id: Number(target.value),
+              include_data: includeData.checked,
+              keep_source: keepSource.checked
+            }
+          }).then(function () {
+            toast('团队已合并', 'success');
+            reload();
+          });
+        }
+      });
+    }
+
+    function openSplitTeamModal(reload) {
+      var source = el('select', { class: 'select' });
+      platformTeams.forEach(function (item) {
+        source.appendChild(el('option', { value: item.id, text: toText(item.name) || ('团队 ' + item.id) }));
+      });
+      var name = el('input', { class: 'input', type: 'text', placeholder: '新团队名称' });
+      var memberList = el('div', { class: 'field' });
+      var owner = el('select', { class: 'select' });
+      var carryMemberData = el('input', { type: 'checkbox' });
+
+      function selectedIds() {
+        return Array.prototype.slice.call(memberList.querySelectorAll('input[type="checkbox"]:checked')).map(function (item) {
+          return Number(item.value);
+        });
+      }
+      function refreshOwner() {
+        clear(owner);
+        selectedIds().forEach(function (id) {
+          var member = platformMembers.filter(function (item) { return Number(item.id) === id; })[0];
+          if (!member) return;
+          owner.appendChild(el('option', {
+            value: member.user_id,
+            text: toText(member.username) || ('用户 ' + member.user_id)
+          }));
+        });
+      }
+      function refreshMembers() {
+        clear(memberList);
+        platformMembers.forEach(function (item) {
+          if (String(item.team_id) !== String(source.value)) return;
+          var checkbox = el('input', { type: 'checkbox', value: item.id });
+          checkbox.addEventListener('change', refreshOwner);
+          memberList.appendChild(el('label', { class: 'checkbox-line' },
+            checkbox,
+            el('span', { text: (toText(item.username) || ('用户 ' + item.user_id)) + ' · ' + tenantRoleLabel(item.role) })
+          ));
+        });
+        refreshOwner();
+      }
+      source.addEventListener('change', refreshMembers);
+      refreshMembers();
+
+      openModal({
+        title: '拆分团队',
+        wide: true,
+        body: el('div', { class: 'modal-form' },
+          el('div', { class: 'field' }, el('label', { text: '源团队' }), source),
+          el('div', { class: 'field' }, el('label', { text: '新团队名称' }), name),
+          el('div', { class: 'field' }, el('label', { text: '选择要分离的成员' }), memberList),
+          el('div', { class: 'field' }, el('label', { text: '新团队所有者' }), owner),
+          el('div', { class: 'field' }, el('label', { text: '数据选项' }),
+            el('label', { class: 'checkbox-line' }, carryMemberData, el('span', { text: '带走成员关联数据与成员创建的问卷' }))
+          ),
+          el('p', { class: 'card-subtitle', text: '默认仅转移成员归属；勾选后会迁移所选成员在团队内的记录及其创建的问卷，唯一键冲突会跳过。源团队需保留至少一名所有者。' })
+        ),
+        confirmText: '拆分',
+        onConfirm: function () {
+          var ids = selectedIds();
+          if (!ids.length || !owner.value || name.value.trim() === '') {
+            toast('请填写名称并选择成员与所有者', 'warning');
+            return Promise.resolve();
+          }
+          return api('/api/v1/tenant/teams/split', {
+            method: 'POST',
+            body: {
+              source_team_id: Number(source.value),
+              name: name.value.trim(),
+              member_ids: ids,
+              owner_id: Number(owner.value),
+              carry_member_data: carryMemberData.checked
+            }
+          }).then(function () {
+            toast('团队已拆分', 'success');
+            reload();
+          });
+        }
+      });
+    }
+
+    function renderMembers(items, reload) {
+      var card = el('div', { class: 'card' });
+      var toolbar = el('div', { class: 'toolbar' });
+      toolbar.appendChild(el('button', {
+        class: 'button button--primary',
+        type: 'button',
+        text: '添加成员',
+        onclick: function () { openMemberModal(reload); }
+      }));
+      card.appendChild(el('div', { class: 'card-head' }, el('h3', { text: '全平台成员' }), toolbar));
+      if (!items.length) {
+        card.appendChild(el('div', { class: 'empty', text: '平台暂无成员' }));
+        return card;
+      }
+      var wrap = el('div', { class: 'table-wrap', style: { border: '0' } });
+      var table = el('table');
+      var tbody = el('tbody');
+      items.forEach(function (item) {
+        var actions = el('div', { class: 'cell-actions' }, el('button', {
+          class: 'button button--small',
+          type: 'button',
+          text: '改角色',
+          onclick: function () { openMemberRoleModal(item, reload); }
+        }));
+        actions.appendChild(el('button', {
+          class: 'button button--small button--danger',
+          type: 'button',
+          text: '移除',
+          onclick: function () {
+            confirmModal('移除成员', '确定移除「' + toText(item.username) + '」吗？', function () {
+              return api('/api/v1/tenant/members/' + item.id, { method: 'DELETE' }).then(function () {
+                toast('成员已移除', 'success');
+                reload();
+              });
+            }, true);
+          }
+        }));
+        tbody.appendChild(el('tr', {},
+          el('td', { class: 'cell-title' }, el('strong', { text: toText(item.team_name || ('团队 ' + item.team_id)) }), el('small', { text: 'ID ' + item.team_id })),
+          el('td', { text: toText(item.username) }),
+          el('td', { text: tenantRoleLabel(item.role) }),
+          el('td', {}, tenantBadge(item.status)),
+          el('td', {}, actions)
+        ));
+      });
+      table.appendChild(tbody);
+      wrap.appendChild(table);
+      card.appendChild(wrap);
+      return card;
+    }
+
+    function openMemberModal(reload) {
+      var team = el('select', { class: 'select' });
+      platformTeams.forEach(function (item) {
+        team.appendChild(el('option', { value: item.id, text: toText(item.name) || ('团队 ' + item.id) }));
+      });
+      var user = el('select', { class: 'select' });
+      platformUsers.forEach(function (item) {
+        user.appendChild(el('option', { value: item.id, text: toText(item.username) || ('用户 ' + item.id) }));
+      });
+      var role = el('select', { class: 'select' });
+      Object.keys(TENANT_ROLE_LABELS).forEach(function (key) {
+        role.appendChild(el('option', { value: key, text: TENANT_ROLE_LABELS[key] }));
+      });
+      openModal({
+        title: '添加平台成员',
+        body: el('div', { class: 'modal-form' },
+          el('div', { class: 'field' }, el('label', { text: '团队' }), team),
+          el('div', { class: 'field' }, el('label', { text: '用户' }), user),
+          el('div', { class: 'field' }, el('label', { text: '角色' }), role)
+        ),
+        confirmText: '添加',
+        onConfirm: function () {
+          if (!team.value || !user.value) {
+            toast('请选择团队和用户', 'warning');
+            return Promise.resolve();
+          }
+          var body = { team_id: Number(team.value), user_id: Number(user.value), role: role.value };
+          return api('/api/v1/tenant/members', { method: 'POST', body: body }).then(function () {
+            toast('成员已添加', 'success');
+            reload();
+          });
+        }
+      });
+    }
+
+    function openMemberRoleModal(member, reload) {
+      var role = el('select', { class: 'select' });
+      Object.keys(TENANT_ROLE_LABELS).forEach(function (key) {
+        var option = el('option', { value: key, text: TENANT_ROLE_LABELS[key] });
+        if (member.role === key) option.selected = true;
+        role.appendChild(option);
+      });
+      openModal({
+        title: '修改成员角色',
+        body: el('div', { class: 'field' }, el('label', { text: '角色' }), role),
+        confirmText: '保存',
+        onConfirm: function () {
+          return api('/api/v1/tenant/members/' + member.id, {
+            method: 'PUT',
+            body: { role: role.value }
+          }).then(function () {
+            toast('角色已更新', 'success');
+            reload();
+          });
+        }
+      });
+    }
+
+    load();
+  }
+
+  /* ---------- 团队中心 ---------- */
+
+  function renderTeamCenter(content, serial) {
+    var permissions = Array.isArray(state.permissions) ? state.permissions : [];
+    if (permissions.indexOf('team:manage') === -1) {
+      content.appendChild(el('div', { class: 'empty' },
+        el('strong', { text: '无权访问' }),
+        el('p', { text: '仅团队所有者可以管理团队中心。' })
+      ));
+      return;
+    }
+
+    var tabsHost = el('div', { class: 'toolbar' });
+    var host = el('div');
+    content.appendChild(tabsHost);
+    content.appendChild(host);
+    var activeTab = 'profile';
+
+    function renderTabs() {
+      clear(tabsHost);
+      [
+        { key: 'profile', label: '团队资料' },
+        { key: 'users', label: '本团队用户' },
+        { key: 'members', label: '团队成员' },
+        { key: 'tokens', label: '注册令牌' }
+      ].forEach(function (item) {
+        tabsHost.appendChild(el('button', {
+          class: 'button button--small' + (activeTab === item.key ? ' button--primary' : ''),
+          type: 'button',
+          text: item.label,
+          onclick: function () { activeTab = item.key; load(); }
+        }));
+      });
+    }
+
+    function load() {
+      renderTabs();
+      clear(host);
+      host.appendChild(loadingNode());
+      api('/api/v1/team-center').then(function (data) {
+        if (serial !== state.routeSerial) return;
+        clear(host);
+        var payload = data || {};
+        if (activeTab === 'profile') {
+          host.appendChild(renderProfile(payload.team || {}));
+        } else if (activeTab === 'users') {
+          host.appendChild(renderUsers(Array.isArray(payload.users) ? payload.users : [], load));
+        } else if (activeTab === 'members') {
+          host.appendChild(renderMembers(Array.isArray(payload.members) ? payload.members : [], load));
+        } else {
+          api('/api/v1/team-center/registration-tokens').then(function (items) {
+            if (serial !== state.routeSerial) return;
+            clear(host);
+            host.appendChild(renderTokens(Array.isArray(items) ? items : [], load));
+          }).catch(function (error) {
+            if (serial !== state.routeSerial) return;
+            clear(host);
+            host.appendChild(pageError(error, load));
+          });
+        }
+      }).catch(function (error) {
+        if (serial !== state.routeSerial) return;
+        clear(host);
+        host.appendChild(pageError(error, load));
+      });
+    }
+
+    function renderProfile(team) {
+      var card = el('div', { class: 'card' });
+      var body = el('div', { class: 'card-body' });
+      var name = el('input', { class: 'input', type: 'text', value: toText(team.name) });
+      body.appendChild(el('div', { class: 'field' }, el('label', { text: '团队名称' }), name));
+      body.appendChild(el('p', { class: 'card-subtitle', text: '注册方式由租户中心统一配置；团队中心仅管理本团队数据与注册令牌。' }));
+      body.appendChild(el('button', {
+        class: 'button button--primary',
+        type: 'button',
+        text: '保存团队资料',
+        onclick: function () {
+          return api('/api/v1/team-center', { method: 'PUT', body: { name: name.value.trim() } }).then(function () {
+            toast('团队资料已保存', 'success');
+            load();
+          });
+        }
+      }));
+      card.appendChild(el('div', { class: 'card-head' }, el('h3', { text: '团队资料' })));
+      card.appendChild(body);
+      return card;
+    }
+
+    function renderUsers(items, reload) {
+      var card = el('div', { class: 'card' });
+      var toolbar = el('div', { class: 'toolbar' });
+      toolbar.appendChild(el('button', {
+        class: 'button button--primary',
+        type: 'button',
+        text: '新增用户',
+        onclick: function () { openUserModal(null, reload); }
+      }));
+      card.appendChild(el('div', { class: 'card-head' }, el('h3', { text: '本团队用户' }), toolbar));
+      if (!items.length) {
+        card.appendChild(el('div', { class: 'empty', text: '当前团队暂无用户' }));
+        return card;
+      }
+      var wrap = el('div', { class: 'table-wrap', style: { border: '0' } });
+      var table = el('table');
+      var tbody = el('tbody');
+      items.forEach(function (item) {
+        var actions = el('div', { class: 'cell-actions' },
+          el('button', {
+            class: 'button button--small',
+            type: 'button',
+            text: '编辑',
+            onclick: function () { openUserModal(item, reload); }
+          })
+        );
+        if (Number(item.status) === 1) {
+          actions.appendChild(el('button', {
+            class: 'button button--small button--danger',
+            type: 'button',
+            text: '禁用',
+            onclick: function () {
+              confirmModal('禁用用户', '确定禁用「' + toText(item.username) + '」吗？', function () {
+                return api('/api/v1/team-center/users/' + item.id, { method: 'PUT', body: { status: 0 } }).then(function () {
+                  toast('用户已禁用', 'success');
+                  reload();
+                });
+              }, true);
+            }
+          }));
+        } else {
+          actions.appendChild(el('button', {
+            class: 'button button--small',
+            type: 'button',
+            text: '启用',
+            onclick: function () {
+              return api('/api/v1/team-center/users/' + item.id, { method: 'PUT', body: { status: 1 } }).then(function () {
+                toast('用户已启用', 'success');
+                reload();
+              });
+            }
+          }));
+        }
+        tbody.appendChild(el('tr', {},
+          el('td', { class: 'cell-title' }, el('strong', { text: toText(item.username) }), el('small', { text: 'ID ' + item.id })),
+          el('td', { text: toText(item.real_name || '—') }),
+          el('td', { text: toText(item.email || item.phone || '—') }),
+          el('td', { text: tenantRoleLabel(item.role) }),
+          el('td', {}, tenantBadge(item.status)),
+          el('td', {}, actions)
+        ));
+      });
+      table.appendChild(tbody);
+      wrap.appendChild(table);
+      card.appendChild(wrap);
+      return card;
+    }
+
+    function openUserModal(user, reload) {
+      var editing = !!user;
+      var username = el('input', { class: 'input', type: 'text', value: user ? user.username : '', disabled: editing });
+      var realName = el('input', { class: 'input', type: 'text', value: user ? (user.real_name || '') : '' });
+      var email = el('input', { class: 'input', type: 'email', value: user ? (user.email || '') : '' });
+      var phone = el('input', { class: 'input', type: 'text', value: user ? (user.phone || '') : '' });
+      var password = el('input', { class: 'input', type: 'password', placeholder: editing ? '留空表示不修改' : '至少 6 位' });
+      var role = el('select', { class: 'select' });
+      Object.keys(TENANT_ROLE_LABELS).forEach(function (key) {
+        var option = el('option', { value: key, text: TENANT_ROLE_LABELS[key] });
+        if (user && user.role === key) option.selected = true;
+        role.appendChild(option);
+      });
+      openModal({
+        title: editing ? '编辑团队用户' : '新增团队用户',
+        wide: true,
+        body: el('div', { class: 'modal-form' },
+          el('div', { class: 'field' }, el('label', { text: '用户名' }), username),
+          el('div', { class: 'field' }, el('label', { text: '姓名' }), realName),
+          el('div', { class: 'field' }, el('label', { text: '邮箱' }), email),
+          el('div', { class: 'field' }, el('label', { text: '手机号' }), phone),
+          el('div', { class: 'field' }, el('label', { text: '密码' }), password),
+          el('div', { class: 'field' }, el('label', { text: '团队角色' }), role)
+        ),
+        confirmText: editing ? '保存' : '创建',
+        onConfirm: function () {
+          var body = {
+            username: username.value.trim(),
+            real_name: realName.value.trim(),
+            email: email.value.trim(),
+            phone: phone.value.trim(),
+            role: role.value
+          };
+          if (password.value !== '') body.password = password.value;
+          return api(editing ? '/api/v1/team-center/users/' + user.id : '/api/v1/team-center/users', {
+            method: editing ? 'PUT' : 'POST',
+            body: body
+          }).then(function () {
+            toast(editing ? '用户已更新' : '用户已创建', 'success');
+            reload();
+          });
+        }
+      });
+    }
+
+    function renderMembers(items, reload) {
+      var card = el('div', { class: 'card' });
+      var toolbar = el('div', { class: 'toolbar' });
+      toolbar.appendChild(el('button', {
+        class: 'button button--primary',
+        type: 'button',
+        text: '添加成员',
+        onclick: function () { openMemberModal(reload); }
+      }));
+      card.appendChild(el('div', { class: 'card-head' }, el('h3', { text: '团队成员' }), toolbar));
+      if (!items.length) {
+        card.appendChild(el('div', { class: 'empty', text: '当前团队暂无成员' }));
+        return card;
+      }
+      var wrap = el('div', { class: 'table-wrap', style: { border: '0' } });
+      var table = el('table');
+      var tbody = el('tbody');
+      items.forEach(function (item) {
+        var actions = el('div', { class: 'cell-actions' }, el('button', {
+          class: 'button button--small',
+          type: 'button',
+          text: '改角色',
+          onclick: function () { openMemberRoleModal(item, reload); }
+        }));
+        actions.appendChild(el('button', {
+          class: 'button button--small button--danger',
+          type: 'button',
+          text: '移除',
+          onclick: function () {
+            confirmModal('移除成员', '确定移除「' + toText(item.username) + '」吗？', function () {
+              return api('/api/v1/team-center/members/' + item.id, { method: 'DELETE' }).then(function () {
+                toast('成员已移除', 'success');
+                reload();
+              });
+            }, true);
+          }
+        }));
+        tbody.appendChild(el('tr', {},
+          el('td', { class: 'cell-title' }, el('strong', { text: toText(item.username) }), el('small', { text: toText(item.real_name || '') })),
+          el('td', { text: tenantRoleLabel(item.role) }),
+          el('td', {}, tenantBadge(item.status)),
+          el('td', {}, actions)
+        ));
+      });
+      table.appendChild(tbody);
+      wrap.appendChild(table);
+      card.appendChild(wrap);
+      return card;
+    }
+
+    function openMemberModal(reload) {
+      var username = el('input', { class: 'input', type: 'text', placeholder: '已注册用户名或用户 ID' });
+      var role = el('select', { class: 'select' });
+      Object.keys(TENANT_ROLE_LABELS).forEach(function (key) {
+        role.appendChild(el('option', { value: key, text: TENANT_ROLE_LABELS[key] }));
+      });
+      openModal({
+        title: '添加团队成员',
+        body: el('div', { class: 'modal-form' },
+          el('div', { class: 'field' }, el('label', { text: '用户' }), username),
+          el('div', { class: 'field' }, el('label', { text: '角色' }), role)
+        ),
+        confirmText: '添加',
+        onConfirm: function () {
+          var value = username.value.trim();
+          var body = { role: role.value };
+          if (/^\d+$/.test(value)) body.user_id = Number(value);
+          else body.username = value;
+          return api('/api/v1/team-center/members', { method: 'POST', body: body }).then(function () {
+            toast('成员已添加', 'success');
+            reload();
+          });
+        }
+      });
+    }
+
+    function openMemberRoleModal(member, reload) {
+      var role = el('select', { class: 'select' });
+      Object.keys(TENANT_ROLE_LABELS).forEach(function (key) {
+        var option = el('option', { value: key, text: TENANT_ROLE_LABELS[key] });
+        if (member.role === key) option.selected = true;
+        role.appendChild(option);
+      });
+      openModal({
+        title: '修改成员角色',
+        body: el('div', { class: 'field' }, el('label', { text: '角色' }), role),
+        confirmText: '保存',
+        onConfirm: function () {
+          return api('/api/v1/team-center/members/' + member.id, {
+            method: 'PUT',
+            body: { role: role.value }
+          }).then(function () {
+            toast('角色已更新', 'success');
+            reload();
+          });
+        }
+      });
+    }
+
+    function renderTokens(items, reload) {
+      var card = el('div', { class: 'card' });
+      var toolbar = el('div', { class: 'toolbar' });
+      toolbar.appendChild(el('button', {
+        class: 'button button--primary',
+        type: 'button',
+        text: '生成令牌',
+        onclick: function () { openTokenModal(reload); }
+      }));
+      card.appendChild(el('div', { class: 'card-head' }, el('h3', { text: '团队注册令牌' }), toolbar));
+      card.appendChild(el('p', { class: 'card-subtitle', text: '邀请/链接注册默认加入当前团队；复制注册链接发送给成员即可。' }));
+      if (!items.length) {
+        card.appendChild(el('div', { class: 'empty', text: '暂无注册令牌，邀请/链接注册模式下需要先生成令牌' }));
+        return card;
+      }
+      var wrap = el('div', { class: 'table-wrap', style: { border: '0' } });
+      var table = el('table');
+      var tbody = el('tbody');
+      items.forEach(function (item) {
+        var actions = el('div', { class: 'cell-actions' });
+        if (item.status === 'active') {
+          actions.appendChild(el('button', {
+            class: 'button button--small',
+            type: 'button',
+            text: '复制链接',
+            onclick: function () {
+              return copyText(absoluteUrl('/admin/?register_token=' + encodeURIComponent(toText(item.token))));
+            }
+          }));
+          actions.appendChild(el('button', {
+            class: 'button button--small button--danger',
+            type: 'button',
+            text: '停用',
+            onclick: function () {
+              confirmModal('停用令牌', '确定停用该令牌吗？', function () {
+                return api('/api/v1/team-center/registration-tokens/' + item.id, { method: 'PUT' }).then(function () {
+                  toast('令牌已停用', 'success');
+                  reload();
+                });
+              }, true);
+            }
+          }));
+        }
+        tbody.appendChild(el('tr', {},
+          el('td', { class: 'cell-title' }, el('strong', { text: toText(item.token) }), el('small', { text: item.kind === 'invite' ? '邀请注册' : '指定链接注册' })),
+          el('td', { text: (item.used_count || 0) + ' / ' + (item.max_uses || 0) }),
+          el('td', { text: formatDate(item.expires_at) }),
+          el('td', {}, el('span', {
+            class: 'badge badge--' + (item.status === 'active' ? 'published' : 'draft'),
+            text: item.status === 'active' ? '生效中' : '已停用'
+          })),
+          el('td', { text: toText(item.note || '—') }),
+          el('td', {}, actions)
+        ));
+      });
+      table.appendChild(tbody);
+      wrap.appendChild(table);
+      card.appendChild(wrap);
+      return card;
+    }
+
+    function openTokenModal(reload) {
+      var kind = el('select', { class: 'select' });
+      [['invite', '邀请注册（默认单次）'], ['link', '指定链接注册（默认多次）']].forEach(function (pair) {
+        kind.appendChild(el('option', { value: pair[0], text: pair[1] }));
+      });
+      var maxUses = el('input', { class: 'input', type: 'number', value: '1', min: '1', max: '10000' });
+      var expiresAt = el('input', { class: 'input', type: 'datetime-local' });
+      var note = el('input', { class: 'input', type: 'text', placeholder: '选填，例如：渠道 A 注册链接' });
+      kind.addEventListener('change', function () { maxUses.value = kind.value === 'invite' ? '1' : '100'; });
+      openModal({
+        title: '生成注册令牌',
+        wide: true,
+        body: el('div', { class: 'modal-form' },
+          el('div', { class: 'field' }, el('label', { text: '令牌类型' }), kind),
+          el('div', { class: 'field' }, el('label', { text: '可用次数' }), maxUses),
+          el('div', { class: 'field' }, el('label', { text: '过期时间（选填）' }), expiresAt),
+          el('div', { class: 'field' }, el('label', { text: '备注' }), note)
+        ),
+        confirmText: '生成',
+        onConfirm: function () {
+          var body = {
+            kind: kind.value,
+            max_uses: Number(maxUses.value || 1),
+            note: note.value.trim()
+          };
+          if (expiresAt.value) body.expires_at = expiresAt.value.replace('T', ' ').slice(0, 19);
+          return api('/api/v1/team-center/registration-tokens', { method: 'POST', body: body }).then(function (data) {
+            toast('令牌已生成，可在列表中复制注册链接', 'success');
+            reload();
+          });
+        }
+      });
+    }
+
     load();
   }
 
