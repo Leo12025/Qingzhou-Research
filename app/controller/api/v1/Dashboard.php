@@ -14,4 +14,10 @@ class Dashboard extends ApiController
     {
         return $this->success(DashboardService::overview($this->teamId()));
     }
+
+    public function board(): Response
+    {
+        $days = (int) $this->request->param('days', 14);
+        return $this->success(DashboardService::board($this->teamId(), $days));
+    }
 }
