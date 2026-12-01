@@ -86,7 +86,7 @@ final class AnswerValidator
                 continue;
             }
 
-            $preparedOther = self::prepareOtherAnswer($question, $answerJson, $answerText);
+            $preparedOther = self::prepareOtherAnswer($question, $answerJson, $answerText, $partial);
             $answerJson = $preparedOther['answer_json'];
             $answerText = $preparedOther['answer_text'];
             if ($preparedOther['error'] !== null) {
@@ -212,7 +212,7 @@ final class AnswerValidator
     /**
      * @return array{answer_json: array, answer_text: ?string, error: ?string}
      */
-    private static function prepareOtherAnswer(array $question, array $json, ?string $text): array
+    private static function prepareOtherAnswer(array $question, array $json, ?string $text, bool $partial = false): array
     {
         $type = (string) ($question['type'] ?? '');
         $otherValues = in_array($type, ['single_choice', 'multiple_choice'], true)
@@ -247,6 +247,10 @@ final class AnswerValidator
             $value = trim($normalized);
         }
         if ($value === '') {
+            if ($partial) {
+                unset($json['other_text']);
+                return ['answer_json' => $json, 'answer_text' => $text, 'error' => null];
+            }
             return ['answer_json' => $json, 'answer_text' => $text, 'error' => '请填写其他项内容'];
         }
         if (self::textLength($value) > self::MAX_OTHER_TEXT_LENGTH) {

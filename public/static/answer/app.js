@@ -1378,6 +1378,7 @@
             })
           );
           var otherField = otherRow.querySelector('[data-role="other-text"]');
+          otherField.addEventListener('focus', function () { clearQuestionError(normalizeCode(question.code)); });
           otherField.addEventListener('input', function () {
             if (selectedCode && isOtherOption(question, selectedCode)) {
               handleChange(question, selectedCode, optionLabel(question, selectedCode), otherField.value);
@@ -1425,6 +1426,7 @@
             })
           );
           var multiOtherField = multiOtherRow.querySelector('[data-role="other-text"]');
+          multiOtherField.addEventListener('focus', function () { clearQuestionError(normalizeCode(question.code)); });
           multiOtherField.addEventListener('input', submitMulti);
           multiList.appendChild(multiOtherRow);
         }
@@ -1667,6 +1669,18 @@
     });
   }
 
+  function otherTextMissing(question) {
+    if (!question) return false;
+    var answer = state.answers[normalizeCode(question.code)];
+    if (!answer) return false;
+    var json = answer.answer_json || {};
+    if (isOtherOption(question, json.option_code)
+      || (Array.isArray(json.option_codes) && json.option_codes.some(function (item) { return isOtherOption(question, item); }))) {
+      return toText(json.other_text).trim() === '';
+    }
+    return false;
+  }
+
   function hasAnswer(code) {
     var answer = state.answers[normalizeCode(code)];
     if (!answer) return false;
@@ -1676,14 +1690,7 @@
       var html = toText(json.text || json.html || '');
       return plainRichText(html) !== '' || /data-attachment-id/.test(html);
     }
-    if (question && isOtherOption(question, json.option_code) && toText(json.other_text).trim() === '') {
-      return false;
-    }
-    if (question && Array.isArray(json.option_codes)
-      && json.option_codes.some(function (item) { return isOtherOption(question, item); })
-      && toText(json.other_text).trim() === '') {
-      return false;
-    }
+    if (otherTextMissing(question)) return false;
     var value = json.text !== undefined ? json.text
       : json.value !== undefined ? json.value
       : json.option_code !== undefined ? json.option_code
@@ -1929,7 +1936,7 @@
         return question.required && !hasAnswer(question.code);
       });
       if (missing.length) {
-        markQuestionError(missing[0].code, requiredMessage(missing[0]));
+        markQuestionError(missing[0].code, otherTextMissing(missing[0]) ? '请填写其他内容' : requiredMessage(missing[0]));
         scrollToQuestion(missing[0].code);
         toast('还有 ' + missing.length + ' 道必答题未完成', 'warning');
         return;
