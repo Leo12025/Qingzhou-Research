@@ -8,6 +8,14 @@ use app\exception\ApiException;
 
 final class QuestionTypeRegistry
 {
+    public const EXAM_TYPES = [
+        'true_false' => 1,
+        'blank_fill' => 1,
+        'essay' => 1,
+        'exam_file' => 1,
+        'calculation' => 1,
+    ];
+
     public const TYPES = [
         'single_choice'   => ['name' => '单选题', 'priority' => 'P0', 'answer' => true],
         'multiple_choice' => ['name' => '多选题', 'priority' => 'P0', 'answer' => true],
@@ -54,6 +62,11 @@ final class QuestionTypeRegistry
     public static function isSupported(string $type): bool
     {
         return isset(self::TYPES[$type]);
+    }
+
+    public static function isExamType(string $type): bool
+    {
+        return isset(self::EXAM_TYPES[$type]);
     }
 
     public static function producesAnswer(string $type): bool

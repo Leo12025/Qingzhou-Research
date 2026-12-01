@@ -28,6 +28,9 @@ final class AttachmentService
         'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         'xls' => 'application/vnd.ms-excel',
         'xlsx' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'csv' => 'text/csv',
+        'xml' => 'application/xml',
+        'html' => 'text/html',
     ];
 
     private const EXTENSION_BY_MIME = [
@@ -40,6 +43,10 @@ final class AttachmentService
         'application/vnd.openxmlformats-officedocument.wordprocessingml.document' => 'docx',
         'application/vnd.ms-excel' => 'xls',
         'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' => 'xlsx',
+        'text/csv' => 'csv',
+        'application/xml' => 'xml',
+        'text/xml' => 'xml',
+        'text/html' => 'html',
     ];
 
     public static function sign(array $payload, int $teamId): array
@@ -271,6 +278,66 @@ final class AttachmentService
         ];
     }
 
+    /**
+     * 将服务端已生成的本地文件登记为团队附件（用于 XLSX 单元格图片导入）。
+     *
+     * @return array{id: int, url: string, path: string, mime_type: string, size: int}
+     */
+    public static function storeLocalFile(string $source, int $teamId, string $originalName, string $mime): array
+    {
+        $mime = self::normalizeMime(strtolower(trim($mime)));
+        if (!isset(self::EXTENSION_BY_MIME[$mime])) {
+            throw ApiException::validation('图片格式不受支持', ['file' => ['仅支持 PNG、JPG、GIF、WebP']]);
+        }
+        if (!is_file($source)) {
+            throw ApiException::validation('图片文件不存在');
+        }
+        $size = (int) filesize($source);
+        if ($size <= 0 || $size > self::MAX_SIZE) {
+            throw ApiException::validation('图片大小不合法');
+        }
+
+        $key = sprintf(
+            'team/%d/%s/%s.%s',
+            $teamId,
+            date('Ymd'),
+            bin2hex(random_bytes(12)),
+            self::EXTENSION_BY_MIME[$mime]
+        );
+        $destination = self::resolvePath($key, $teamId);
+        $directory = dirname($destination);
+        if (!is_dir($directory) && !mkdir($directory, 0755, true) && !is_dir($directory)) {
+            throw ApiException::internalError();
+        }
+        if (!copy($source, $destination)) {
+            throw ApiException::internalError();
+        }
+
+        $safeName = self::safeFileName($originalName);
+        if ($safeName === '') {
+            $safeName = basename($key);
+        }
+        $id = (int) Db::table('attachments')->insertGetId([
+            'owner_type' => 'team',
+            'owner_id' => $teamId,
+            'disk' => 'local',
+            'path' => $key,
+            'original_name' => $safeName,
+            'mime_type' => $mime,
+            'size' => $size,
+            'sha256' => hash_file('sha256', $destination),
+            'created_at' => date('Y-m-d H:i:s'),
+        ]);
+
+        return [
+            'id' => $id,
+            'url' => '/uploads/' . $key,
+            'path' => $key,
+            'mime_type' => $mime,
+            'size' => $size,
+        ];
+    }
+
     public static function signedUrl(int $id, int $teamId): array
     {
         return self::buildSignedUrl(self::findForTeam($id, $teamId));
@@ -289,20 +356,54 @@ final class AttachmentService
         return self::buildSignedUrl(is_array($row) ? $row : $row->toArray());
     }
 
-    private static function buildSignedUrl(array $attachment): array
+    public static function signedUrlForAttachmentOnce(int $id): array
+    {
+        $row = Db::table('attachments')
+            ->where('id', $id)
+            ->where('owner_type', 'team')
+            ->find();
+        if ($row === null) {
+            throw ApiException::authForbidden();
+        }
+
+        return self::buildSignedUrl(is_array($row) ? $row : $row->toArray(), true);
+    }
+
+    private static function buildSignedUrl(array $attachment, bool $once = false): array
     {
         $teamId = (int) ($attachment['owner_id'] ?? 0);
         $expire = time() + self::SIGNED_URL_TTL;
-        $token = self::encodePayloadToken([
+        $payload = [
             'id' => (int) $attachment['id'],
             'expire' => $expire,
             'team_id' => $teamId,
             'path' => (string) $attachment['path'],
-        ]);
+        ];
+        if ($once) {
+            $payload['once'] = 1;
+            $payload['jti'] = bin2hex(random_bytes(16));
+        }
+        $token = self::encodePayloadToken($payload);
+
+        if ($once) {
+            Db::table('download_tokens')->insert([
+                'token_hash' => hash('sha256', $token),
+                'attachment_id' => (int) $attachment['id'],
+                'team_id' => $teamId,
+                'expires_at' => date('Y-m-d H:i:s', $expire),
+                'used_at' => null,
+                'created_at' => date('Y-m-d H:i:s'),
+            ]);
+        }
+
+        $query = ['token' => $token, 'expire' => $expire];
+        if ($once) {
+            $query['once'] = 1;
+        }
 
         return [
             'url' => '/api/v1/attachments/' . (int) $attachment['id'] . '/download?'
-                . http_build_query(['token' => $token, 'expire' => $expire]),
+                . http_build_query($query),
             'expires_at' => gmdate('Y-m-d\TH:i:s\Z', $expire),
         ];
     }
@@ -330,6 +431,9 @@ final class AttachmentService
         $attachment = self::findForTeam($id, $teamId);
         if (!hash_equals((string) $claims['path'], (string) $attachment['path'])) {
             throw ApiException::authForbidden();
+        }
+        if ((int) ($claims['once'] ?? 0) === 1) {
+            self::consumeDownloadToken($token);
         }
 
         $path = self::resolvePath((string) $attachment['path'], $teamId);
@@ -860,6 +964,18 @@ final class AttachmentService
     private static function decodeDownloadToken(string $token): ?array
     {
         return self::decodePayloadToken($token);
+    }
+
+    private static function consumeDownloadToken(string $token): void
+    {
+        $updated = Db::table('download_tokens')
+            ->where('token_hash', hash('sha256', $token))
+            ->whereNull('used_at')
+            ->where('expires_at', '>', date('Y-m-d H:i:s'))
+            ->update(['used_at' => date('Y-m-d H:i:s')]);
+        if ($updated !== 1) {
+            throw ApiException::of('SIGNED_URL_USED', '附件链接已使用或已过期', 403);
+        }
     }
 
     private static function appKey(): string

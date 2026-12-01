@@ -15,9 +15,41 @@ final class SurveyService
         return date('Y-m-d H:i:s');
     }
 
+    private static function assertExamFeature(string $type, int $teamId): void
+    {
+        if ($type === 'exam') {
+            AdvancedService::assertEnabled($teamId);
+        }
+    }
+
+    private static function assertExamQuestionsAllowed(array $draft, int $teamId): void
+    {
+        if (AdvancedService::isEnabled($teamId)) {
+            return;
+        }
+        $groups = $draft['groups'] ?? [];
+        if (!is_array($groups)) {
+            return;
+        }
+        foreach ($groups as $group) {
+            $questions = is_array($group) ? ($group['questions'] ?? []) : [];
+            if (!is_array($questions)) {
+                continue;
+            }
+            foreach ($questions as $question) {
+                $type = (string) (is_array($question) ? ($question['type'] ?? '') : '');
+                if (QuestionTypeRegistry::isExamType($type)) {
+                    throw ApiException::of('ADVANCED_DISABLED', '当前题型属于考试高级功能，请联系平台管理员开通', 403);
+                }
+            }
+        }
+    }
+
     public static function create(array $payload, int $userId, int $teamId): array
     {
         $draft = DraftValidator::normalize($payload);
+        self::assertExamFeature((string) $draft['type'], $teamId);
+        self::assertExamQuestionsAllowed($draft, $teamId);
         $surveyId = Db::table('surveys')->insertGetId([
             'team_id' => $teamId,
             'creator_id' => $userId,
@@ -120,6 +152,8 @@ final class SurveyService
 
         $rawDraft = isset($payload['draft']) && is_array($payload['draft']) ? $payload['draft'] : $payload;
         $draft = DraftValidator::normalize($rawDraft);
+        self::assertExamFeature((string) $draft['type'], $teamId);
+        self::assertExamQuestionsAllowed($draft, $teamId);
         self::assertLogicValid($draft);
 
         $oldQuestionIds = Db::table('questions')->where('survey_id', $surveyId)->column('id');
@@ -157,11 +191,14 @@ final class SurveyService
         if ((string) $survey['status'] === 'pending') {
             throw ApiException::approvalRequired();
         }
-        if (!in_array((string) $survey['status'], ['draft', 'paused'], true)) {
-            throw ApiException::surveyStateConflict();
+        if (!in_array((string) $survey['status'], ['draft', 'paused', 'collecting', 'closed'], true)) {
+            throw ApiException::surveyStateConflict('问卷当前状态不支持发布');
         }
 
-        self::assertLogicValid(self::decode($survey['draft_json'] ?? null));
+        $draft = self::decode($survey['draft_json'] ?? null);
+        self::assertExamFeature((string) ($survey['type'] ?? ($draft['type'] ?? '')), $teamId);
+        self::assertExamQuestionsAllowed($draft, $teamId);
+        self::assertLogicValid($draft);
 
         return self::publishSnapshot($survey, $userId);
     }
@@ -241,7 +278,38 @@ final class SurveyService
             throw $exception;
         }
 
-        return self::detail((int) $survey['id'], $userId, (int) $survey['team_id']);
+        $surveyId = (int) $survey['id'];
+        $versionId = 0;
+        $publishedAt = null;
+        try {
+            $published = Db::table('surveys')
+                ->where('id', $surveyId)
+                ->field('current_version_id,published_at')
+                ->find();
+            $versionId = (int) ($published['current_version_id'] ?? 0);
+            $publishedAt = $published['published_at'] ?? null;
+            WebhookService::dispatch(
+                'survey.published',
+                (int) $survey['team_id'],
+                $surveyId,
+                'survey:' . $surveyId . ':published:' . $versionId,
+                ['version_id' => $versionId, 'published_at' => $publishedAt]
+            );
+        } catch (Throwable $exception) {
+            // Webhook 失败不回滚发布结果，失败记录已写入投递日志。
+        }
+
+        try {
+            TrustChainService::ensureGenesis($surveyId, [
+                'reason' => 'publication',
+                'version_id' => $versionId,
+                'published_at' => $publishedAt,
+            ]);
+        } catch (Throwable $exception) {
+            // 可信链失败不回滚发布结果，可由后续补偿重建。
+        }
+
+        return self::detail($surveyId, $userId, (int) $survey['team_id']);
     }
 
     /**

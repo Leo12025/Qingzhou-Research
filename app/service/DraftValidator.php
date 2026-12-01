@@ -8,7 +8,7 @@ use app\exception\ApiException;
 
 final class DraftValidator
 {
-    private const SURVEY_TYPES = ['survey', 'form', 'exam', 'vote'];
+    private const SURVEY_TYPES = ['survey', 'form', 'exam', 'vote', 'query'];
 
     private const VALIDATION_RULE_TYPES = [
         'required' => '本题为必答',

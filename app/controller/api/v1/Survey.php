@@ -35,7 +35,12 @@ class Survey extends ApiController
 
     public function stats(int $id): Response
     {
-        return $this->success(SurveyStatsService::stats($id, $this->userId(), $this->teamId()));
+        return $this->success(SurveyStatsService::stats(
+            $id,
+            $this->userId(),
+            $this->teamId(),
+            $this->request->param()
+        ));
     }
 
     public function responses(int $id): Response
