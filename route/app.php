@@ -104,8 +104,8 @@ Route::group('api/v1', function () {
     Route::get('team-center/settings', 'api.v1.TeamCenter/settings')->middleware(\app\middleware\AdvancedFeature::class);
     Route::put('team-center/settings', 'api.v1.TeamCenter/saveSettings')->middleware(\app\middleware\AdvancedFeature::class);
     Route::get('team-center/users', 'api.v1.TeamCenter/users');
-    Route::post('team-center/users', 'api.v1.TeamCenter/saveUser');
     Route::put('team-center/users/:id', 'api.v1.TeamCenter/saveUser');
+    Route::delete('team-center/members/:id', 'api.v1.TeamCenter/deleteMember');
     Route::get('team-center/registration-tokens', 'api.v1.TeamCenter/registrationTokens');
     Route::post('team-center/registration-tokens', 'api.v1.TeamCenter/createRegistrationToken');
     Route::put('team-center/registration-tokens/:id', 'api.v1.TeamCenter/disableRegistrationToken');

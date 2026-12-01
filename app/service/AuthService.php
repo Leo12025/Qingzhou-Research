@@ -13,19 +13,14 @@ final class AuthService
     public static function register(array $payload): array
     {
         $mode = PlatformSettingsService::registrationMode();
-        if (!in_array($mode, ['open', 'closed', 'invite', 'link'], true)) {
-            throw ApiException::of('REGISTRATION_DISABLED', '注册方式配置异常，请联系管理员', 403);
-        }
-        if ($mode === 'closed') {
-            throw ApiException::of('REGISTRATION_DISABLED', '注册已关闭', 403);
+        $registrationToken = trim((string) ($payload['registration_token'] ?? ''));
+        if ($mode === 'closed' && $registrationToken === '') {
+            throw ApiException::of('REGISTRATION_DISABLED', '当前不开放注册，请使用注册令牌加入团队', 403);
         }
         $tokenRow = null;
         $inviteTeamId = 0;
-        if ($mode === 'invite' || $mode === 'link') {
-            $tokenRow = RegistrationTokenService::assertUsable(
-                (string) ($payload['registration_token'] ?? ''),
-                $mode
-            );
+        if ($registrationToken !== '') {
+            $tokenRow = RegistrationTokenService::assertUsable($registrationToken);
             $inviteTeamId = (int) ($tokenRow['team_id'] ?? 0);
             if ($inviteTeamId > 0 && Db::table('teams')->where('id', $inviteTeamId)->find() === null) {
                 throw ApiException::validation('邀请团队不存在，请联系管理员', [
@@ -90,7 +85,7 @@ final class AuthService
             ]);
 
             if ($tokenRow !== null) {
-                RegistrationTokenService::consume((int) $tokenRow['id'], $mode);
+                RegistrationTokenService::consume((int) $tokenRow['id']);
             }
 
             Db::commit();

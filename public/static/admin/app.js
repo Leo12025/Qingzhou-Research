@@ -1251,8 +1251,6 @@
     tabs.appendChild(registerTab);
 
     function draw() {
-      if (registrationMode === 'closed' && mode === 'register') mode = 'login';
-      registerTab.style.display = registrationMode === 'closed' ? 'none' : '';
       loginTab.className = 'auth-tab' + (mode === 'login' ? ' is-active' : '');
       registerTab.className = 'auth-tab' + (mode === 'register' ? ' is-active' : '');
       clear(formHost);
@@ -1266,7 +1264,7 @@
         var realName = el('input', { class: 'input', type: 'text', placeholder: '选填，例如：张三' });
         var teamName = null;
         form.appendChild(el('div', { class: 'field' }, el('label', { text: '姓名' }), realName));
-        if (invitedTeam && (registrationMode === 'invite' || registrationMode === 'link')) {
+        if (invitedTeam) {
           form.appendChild(el('div', { class: 'field' },
             el('label', { text: '将加入团队' }),
             el('input', { class: 'input', type: 'text', value: toText(invitedTeam.name), disabled: true })
@@ -1275,14 +1273,17 @@
           teamName = el('input', { class: 'input', type: 'text', placeholder: '选填，例如：市场研究组' });
           form.appendChild(el('div', { class: 'field' }, el('label', { text: '团队名称' }), teamName));
         }
-        if (registrationMode === 'invite' || registrationMode === 'link') {
-          registrationToken = el('input', { class: 'input', type: 'text', value: tokenValue, placeholder: registrationMode === 'invite' ? '请输入邀请码' : '请输入注册链接令牌' });
-          registrationToken.addEventListener('change', function () { tokenValue = registrationToken.value.trim(); loadRegistrationConfig(); });
-          form.appendChild(el('div', { class: 'field' },
-            el('label', { text: registrationMode === 'invite' ? '邀请码' : '注册链接令牌' }),
-            registrationToken
-          ));
-        }
+        registrationToken = el('input', {
+          class: 'input',
+          type: 'text',
+          value: tokenValue,
+          placeholder: registrationMode === 'closed' ? '请输入注册令牌（不开放注册时必填）' : '选填，输入注册令牌可加入指定团队'
+        });
+        registrationToken.addEventListener('change', function () { tokenValue = registrationToken.value.trim(); loadRegistrationConfig(); });
+        form.appendChild(el('div', { class: 'field' },
+          el('label', { text: '注册令牌（邀请码/注册链接）' }),
+          registrationToken
+        ));
       }
       form.appendChild(el('div', { class: 'field' }, el('label', { text: '密码' }), password));
       form.appendChild(errorNode);
@@ -1338,7 +1339,6 @@
       return api('/api/v1/auth/registration-config' + query, { authRequest: true }).then(function (data) {
         registrationMode = toText(data && data.mode) || 'open';
         invitedTeam = data && data.team && typeof data.team === 'object' ? data.team : null;
-        if (registrationMode === 'closed') mode = 'login';
         draw();
       }).catch(function () {
         invitedTeam = null;
@@ -5874,9 +5874,7 @@
 
   var TENANT_MODE_LABELS = {
     open: '开放注册',
-    closed: '关闭注册',
-    invite: '邀请注册',
-    link: '指定链接注册'
+    closed: '不开放注册（凭令牌加入）'
   };
 
   function tenantRoleLabel(role) {
@@ -6082,6 +6080,7 @@
       card.appendChild(el('div', { class: 'card-head' }, el('h3', { text: '平台设置' })));
       body.insertBefore(el('div', { class: 'field' }, el('label', { text: '平台名称' }), siteName), body.firstChild);
       body.insertBefore(el('div', { class: 'field' }, el('label', { text: '注册方式' }), mode), themeInputs.background_color.parentNode);
+      body.insertBefore(el('p', { class: 'card-subtitle', text: '不开放注册时，用户必须凭团队生成的注册令牌加入；邀请码和注册链接使用同一令牌。' }), themeInputs.background_color.parentNode);
       body.appendChild(save);
       card.appendChild(body);
       return card;
@@ -6605,7 +6604,7 @@
       clear(tabsHost);
       var tabs = [
         { key: 'profile', label: '团队资料' },
-        { key: 'users', label: '本团队用户' }
+        { key: 'users', label: '团队成员' }
       ];
       if (isAdvancedTeam(state.team)) tabs.push({ key: 'ai', label: 'AI 配置' });
       tabs.push({ key: 'tokens', label: '注册令牌' });
@@ -6687,57 +6686,35 @@
 
     function renderUsers(items, reload) {
       var card = el('div', { class: 'card' });
-      var toolbar = el('div', { class: 'toolbar' });
-      toolbar.appendChild(el('button', {
-        class: 'button button--primary',
-        type: 'button',
-        text: '新增用户',
-        onclick: function () { openUserModal(null, reload); }
-      }));
-      card.appendChild(el('div', { class: 'card-head' }, el('h3', { text: '本团队用户' }), toolbar));
+      card.appendChild(el('div', { class: 'card-head' }, el('h3', { text: '团队成员' })));
+      card.appendChild(el('p', { class: 'card-subtitle', text: '团队中心仅管理已有成员；新用户请通过注册令牌加入。' }));
       if (!items.length) {
-        card.appendChild(el('div', { class: 'empty', text: '当前团队暂无用户' }));
+        card.appendChild(el('div', { class: 'empty', text: '当前团队暂无成员' }));
         return card;
       }
       var wrap = el('div', { class: 'table-wrap', style: { border: '0' } });
       var table = el('table');
       var tbody = el('tbody');
       items.forEach(function (item) {
-        var actions = el('div', { class: 'cell-actions' },
-          el('button', {
-            class: 'button button--small',
-            type: 'button',
-            text: '编辑',
-            onclick: function () { openUserModal(item, reload); }
-          })
-        );
-        if (Number(item.status) === 1) {
-          actions.appendChild(el('button', {
-            class: 'button button--small button--danger',
-            type: 'button',
-            text: '禁用',
-            onclick: function () {
-              confirmModal('禁用用户', '确定禁用「' + toText(item.username) + '」吗？', function () {
-                return api('/api/v1/team-center/users/' + item.id, { method: 'PUT', body: { status: 0 } }).then(function () {
-                  toast('用户已禁用', 'success');
-                  reload();
-                });
-              }, true);
-            }
-          }));
-        } else {
-          actions.appendChild(el('button', {
-            class: 'button button--small',
-            type: 'button',
-            text: '启用',
-            onclick: function () {
-              return api('/api/v1/team-center/users/' + item.id, { method: 'PUT', body: { status: 1 } }).then(function () {
-                toast('用户已启用', 'success');
+        var actions = el('div', { class: 'cell-actions' }, el('button', {
+          class: 'button button--small',
+          type: 'button',
+          text: '改角色',
+          onclick: function () { openMemberRoleModal(item, reload); }
+        }));
+        actions.appendChild(el('button', {
+          class: 'button button--small button--danger',
+          type: 'button',
+          text: '移除',
+          onclick: function () {
+            confirmModal('移除成员', '确定移除「' + toText(item.username) + '」吗？', function () {
+              return api('/api/v1/team-center/members/' + item.membership_id, { method: 'DELETE' }).then(function () {
+                toast('成员已移除', 'success');
                 reload();
               });
-            }
-          }));
-        }
+            }, true);
+          }
+        }));
         tbody.appendChild(el('tr', {},
           el('td', { class: 'cell-title' }, el('strong', { text: toText(item.username) }), el('small', { text: 'ID ' + item.id })),
           el('td', { text: toText(item.real_name || '—') }),
@@ -6753,45 +6730,23 @@
       return card;
     }
 
-    function openUserModal(user, reload) {
-      var editing = !!user;
-      var username = el('input', { class: 'input', type: 'text', value: user ? user.username : '', disabled: editing });
-      var realName = el('input', { class: 'input', type: 'text', value: user ? (user.real_name || '') : '' });
-      var email = el('input', { class: 'input', type: 'email', value: user ? (user.email || '') : '' });
-      var phone = el('input', { class: 'input', type: 'text', value: user ? (user.phone || '') : '' });
-      var password = el('input', { class: 'input', type: 'password', placeholder: editing ? '留空表示不修改' : '至少 6 位' });
+    function openMemberRoleModal(member, reload) {
       var role = el('select', { class: 'select' });
       Object.keys(TENANT_ROLE_LABELS).forEach(function (key) {
         var option = el('option', { value: key, text: TENANT_ROLE_LABELS[key] });
-        if (user && user.role === key) option.selected = true;
+        if (member.role === key) option.selected = true;
         role.appendChild(option);
       });
       openModal({
-        title: editing ? '编辑团队用户' : '新增团队用户',
-        wide: true,
-        body: el('div', { class: 'modal-form' },
-          el('div', { class: 'field' }, el('label', { text: '用户名' }), username),
-          el('div', { class: 'field' }, el('label', { text: '姓名' }), realName),
-          el('div', { class: 'field' }, el('label', { text: '邮箱' }), email),
-          el('div', { class: 'field' }, el('label', { text: '手机号' }), phone),
-          el('div', { class: 'field' }, el('label', { text: '密码' }), password),
-          el('div', { class: 'field' }, el('label', { text: '团队角色' }), role)
-        ),
-        confirmText: editing ? '保存' : '创建',
+        title: '修改成员角色',
+        body: el('div', { class: 'field' }, el('label', { text: '团队角色' }), role),
+        confirmText: '保存',
         onConfirm: function () {
-          var body = {
-            username: username.value.trim(),
-            real_name: realName.value.trim(),
-            email: email.value.trim(),
-            phone: phone.value.trim(),
-            role: role.value
-          };
-          if (password.value !== '') body.password = password.value;
-          return api(editing ? '/api/v1/team-center/users/' + user.id : '/api/v1/team-center/users', {
-            method: editing ? 'PUT' : 'POST',
-            body: body
+          return api('/api/v1/team-center/users/' + member.id, {
+            method: 'PUT',
+            body: { role: role.value }
           }).then(function () {
-            toast(editing ? '用户已更新' : '用户已创建', 'success');
+            toast('成员角色已更新', 'success');
             reload();
           });
         }
@@ -6808,9 +6763,9 @@
         onclick: function () { openTokenModal(reload); }
       }));
       card.appendChild(el('div', { class: 'card-head' }, el('h3', { text: '团队注册令牌' }), toolbar));
-      card.appendChild(el('p', { class: 'card-subtitle', text: '邀请/链接注册默认加入当前团队；复制注册链接发送给成员即可。' }));
+      card.appendChild(el('p', { class: 'card-subtitle', text: '注册码与注册链接使用同一令牌；令牌仅在生成时显示一次，请立即复制保存。' }));
       if (!items.length) {
-        card.appendChild(el('div', { class: 'empty', text: '暂无注册令牌，邀请/链接注册模式下需要先生成令牌' }));
+        card.appendChild(el('div', { class: 'empty', text: '暂无注册令牌，不开放注册时需先生成令牌' }));
         return card;
       }
       var wrap = el('div', { class: 'table-wrap', style: { border: '0' } });
@@ -6819,14 +6774,6 @@
       items.forEach(function (item) {
         var actions = el('div', { class: 'cell-actions' });
         if (item.status === 'active') {
-          actions.appendChild(el('button', {
-            class: 'button button--small',
-            type: 'button',
-            text: '复制链接',
-            onclick: function () {
-              return copyText(absoluteUrl('/admin/?register_token=' + encodeURIComponent(toText(item.token))));
-            }
-          }));
           actions.appendChild(el('button', {
             class: 'button button--small button--danger',
             type: 'button',
@@ -6842,7 +6789,7 @@
           }));
         }
         tbody.appendChild(el('tr', {},
-          el('td', { class: 'cell-title' }, el('strong', { text: toText(item.token) }), el('small', { text: item.kind === 'invite' ? '邀请注册' : '指定链接注册' })),
+          el('td', { class: 'cell-title' }, el('strong', { text: '令牌 #' + item.id })),
           el('td', { text: (item.used_count || 0) + ' / ' + (item.max_uses || 0) }),
           el('td', { text: formatDate(item.expires_at) }),
           el('td', {}, el('span', {
@@ -6860,36 +6807,55 @@
     }
 
     function openTokenModal(reload) {
-      var kind = el('select', { class: 'select' });
-      [['invite', '邀请注册（默认单次）'], ['link', '指定链接注册（默认多次）']].forEach(function (pair) {
-        kind.appendChild(el('option', { value: pair[0], text: pair[1] }));
-      });
       var maxUses = el('input', { class: 'input', type: 'number', value: '1', min: '1', max: '10000' });
       var expiresAt = el('input', { class: 'input', type: 'datetime-local' });
-      var note = el('input', { class: 'input', type: 'text', placeholder: '选填，例如：渠道 A 注册链接' });
-      kind.addEventListener('change', function () { maxUses.value = kind.value === 'invite' ? '1' : '100'; });
+      var note = el('input', { class: 'input', type: 'text', placeholder: '选填，例如：渠道 A 注册' });
       openModal({
         title: '生成注册令牌',
         wide: true,
         body: el('div', { class: 'modal-form' },
-          el('div', { class: 'field' }, el('label', { text: '令牌类型' }), kind),
-          el('div', { class: 'field' }, el('label', { text: '可用次数' }), maxUses),
+          el('div', { class: 'field' }, el('label', { text: '可用次数（注册码/链接共用）' }), maxUses),
           el('div', { class: 'field' }, el('label', { text: '过期时间（选填）' }), expiresAt),
           el('div', { class: 'field' }, el('label', { text: '备注' }), note)
         ),
         confirmText: '生成',
         onConfirm: function () {
           var body = {
-            kind: kind.value,
             max_uses: Number(maxUses.value || 1),
             note: note.value.trim()
           };
           if (expiresAt.value) body.expires_at = expiresAt.value.replace('T', ' ').slice(0, 19);
           return api('/api/v1/team-center/registration-tokens', { method: 'POST', body: body }).then(function (data) {
-            toast('令牌已生成，可在列表中复制注册链接', 'success');
             reload();
+            showTokenModal(data);
           });
         }
+      });
+    }
+
+    function showTokenModal(data) {
+      var token = toText(data && data.token);
+      var link = token ? absoluteUrl('/admin/?register_token=' + encodeURIComponent(token)) : '';
+      openModal({
+        title: '令牌已生成',
+        wide: true,
+        body: el('div', { class: 'modal-form' },
+          el('p', { class: 'card-subtitle', text: '请立即复制并保存；令牌明文不会再次显示。' }),
+          el('div', { class: 'field' }, el('label', { text: '注册码' }),
+            el('div', { class: 'toolbar' },
+              el('input', { class: 'input', type: 'text', value: token, readonly: true }),
+              el('button', { class: 'button button--small', type: 'button', text: '复制注册码', onclick: function () { return copyText(token); } })
+            )
+          ),
+          el('div', { class: 'field' }, el('label', { text: '注册链接' }),
+            el('div', { class: 'toolbar' },
+              el('input', { class: 'input', type: 'text', value: link, readonly: true }),
+              el('button', { class: 'button button--small', type: 'button', text: '复制注册链接', onclick: function () { return copyText(link); } })
+            )
+          )
+        ),
+        confirmText: '完成',
+        onConfirm: function () { reload(); }
       });
     }
 

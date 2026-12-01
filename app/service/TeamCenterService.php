@@ -29,12 +29,14 @@ final class TeamCenterService
                 'advanced_enabled' => AdvancedService::isEnabled($teamId),
                 'wecom_enabled' => WecomService::isEnabled($teamId),
             ],
-            'users' => self::users($teamId),
+            'users' => self::users($userId, $teamId),
         ];
     }
 
-    public static function users(int $teamId): array
+    public static function users(int $actorId, int $teamId): array
     {
+        AccessService::assertManager($actorId, $teamId);
+
         $rows = Db::table('users')
             ->join('team_members', 'team_members.user_id=users.id')
             ->field('users.id,users.username,users.real_name,users.email,users.phone,users.status,users.last_login_at,team_members.id AS membership_id,team_members.role')
@@ -56,99 +58,69 @@ final class TeamCenterService
         AccessService::assertManager($actorId, $teamId);
 
         $id = (int) ($payload['id'] ?? 0);
-        $existing = $id > 0 ? Db::table('users')->where('id', $id)->find() : null;
-        $membership = $id > 0
-            ? Db::table('team_members')->where('team_id', $teamId)->where('user_id', $id)->find()
-            : null;
-        if ($id > 0 && ($existing === null || $membership === null)) {
-            throw ApiException::validation('用户不属于当前团队');
+        if ($id <= 0) {
+            throw ApiException::of('FORBIDDEN', '团队内不允许新增用户，请使用注册令牌邀请成员', 403);
         }
-        if ($id > 0 && AccessService::isPlatformAdmin($id) && !AccessService::isPlatformAdmin($actorId)) {
+        $membership = Db::table('team_members')
+            ->where('team_id', $teamId)
+            ->where('user_id', $id)
+            ->find();
+        if ($membership === null) {
+            throw ApiException::validation('成员不属于当前团队');
+        }
+        if (AccessService::isPlatformAdmin($id) && !AccessService::isPlatformAdmin($actorId)) {
             throw ApiException::authForbidden();
         }
-        $username = trim((string) ($payload['username'] ?? ($existing['username'] ?? '')));
-        $realName = array_key_exists('real_name', $payload)
-            ? trim((string) $payload['real_name'])
-            : (string) ($existing['real_name'] ?? '');
-        $email = array_key_exists('email', $payload)
-            ? trim((string) $payload['email'])
-            : (string) ($existing['email'] ?? '');
-        $phone = array_key_exists('phone', $payload)
-            ? trim((string) $payload['phone'])
-            : (string) ($existing['phone'] ?? '');
-        $password = (string) ($payload['password'] ?? '');
+
         $role = (string) ($payload['role'] ?? ($membership['role'] ?? 'viewer'));
-        $status = array_key_exists('status', $payload) ? (int) $payload['status'] : (int) ($existing['status'] ?? 1);
         self::assertRole($role);
-        if (!in_array($status, [0, 1], true)) {
-            throw ApiException::validation('用户状态无效', ['status' => ['只能是启用或禁用']]);
-        }
-        if ($username === '' || mb_strlen($username) > 64) {
-            throw ApiException::validation('用户名无效', ['username' => ['请输入 1-64 个字符']]);
-        }
-        self::assertUnique('users', 'username', $username, $id);
-        if ($email !== '') {
-            self::assertUnique('users', 'email', $email, $id);
-        }
-        if ($phone !== '') {
-            self::assertUnique('users', 'phone', $phone, $id);
-        }
-        if ($status === 0 && $id === $actorId) {
-            throw ApiException::validation('不能禁用当前账号');
-        }
+        $membershipId = (int) $membership['id'];
 
         Db::startTrans();
         try {
-            if ($id > 0) {
-                AccessService::assertNotLastOwner($teamId, (int) $membership['id'], $role);
-                $data = [
-                    'username' => $username,
-                    'real_name' => $realName !== '' ? $realName : null,
-                    'email' => $email !== '' ? $email : null,
-                    'phone' => $phone !== '' ? $phone : null,
-                    'status' => $status,
-                    'updated_at' => date('Y-m-d H:i:s'),
-                ];
-                if ($password !== '') {
-                    if (strlen($password) < 6) {
-                        throw ApiException::validation('密码长度不足', ['password' => ['至少 6 位']]);
-                    }
-                    $data['password_hash'] = password_hash($password, PASSWORD_DEFAULT);
-                }
-                Db::table('users')->where('id', $id)->update($data);
-                Db::table('team_members')->where('id', (int) $membership['id'])->update(['role' => $role]);
-                $membershipId = (int) $membership['id'];
-            } else {
-                if (strlen($password) < 6) {
-                    throw ApiException::validation('密码长度不足', ['password' => ['至少 6 位']]);
-                }
-                $now = date('Y-m-d H:i:s');
-                $id = (int) Db::table('users')->insertGetId([
-                    'username' => $username,
-                    'real_name' => $realName !== '' ? $realName : null,
-                    'email' => $email !== '' ? $email : null,
-                    'phone' => $phone !== '' ? $phone : null,
-                    'password_hash' => password_hash($password, PASSWORD_DEFAULT),
-                    'status' => $status,
-                    'created_at' => $now,
-                    'updated_at' => $now,
-                ]);
-                $membershipId = (int) Db::table('team_members')->insertGetId([
-                    'team_id' => $teamId,
-                    'user_id' => $id,
-                    'role' => $role,
-                    'created_at' => $now,
-                ]);
-            }
+            AccessService::assertNotLastOwner($teamId, $membershipId, $role);
+            Db::table('team_members')->where('id', $membershipId)->update(['role' => $role]);
+            self::syncOwner($teamId, $id, $role);
             Db::commit();
         } catch (Throwable $exception) {
             Db::rollback();
             throw $exception;
         }
 
-        self::audit($actorId, $teamId, 'team_user_saved', ['user_id' => $id, 'membership_id' => $membershipId]);
+        self::audit($actorId, $teamId, 'team_member_saved', ['user_id' => $id, 'membership_id' => $membershipId, 'role' => $role]);
 
-        return ['id' => $id, 'membership_id' => $membershipId];
+        return ['id' => $id, 'membership_id' => $membershipId, 'role' => $role];
+    }
+
+    public static function removeMember(int $actorId, int $teamId, int $membershipId): array
+    {
+        AccessService::assertManager($actorId, $teamId);
+
+        $membership = Db::table('team_members')
+            ->where('id', $membershipId)
+            ->where('team_id', $teamId)
+            ->find();
+        if ($membership === null) {
+            throw ApiException::validation('团队成员不存在');
+        }
+        if ((int) $membership['user_id'] === $actorId) {
+            throw ApiException::validation('不能移除当前账号');
+        }
+        AccessService::assertNotLastOwner($teamId, $membershipId, 'viewer');
+
+        Db::startTrans();
+        try {
+            Db::table('team_members')->where('id', $membershipId)->delete();
+            self::syncOwner($teamId, (int) $membership['user_id'], 'viewer');
+            Db::commit();
+        } catch (Throwable $exception) {
+            Db::rollback();
+            throw $exception;
+        }
+
+        self::audit($actorId, $teamId, 'team_member_removed', ['membership_id' => $membershipId]);
+
+        return ['id' => $membershipId];
     }
 
     public static function updateTeam(int $actorId, int $teamId, array $payload): array
@@ -175,14 +147,27 @@ final class TeamCenterService
         }
     }
 
-    private static function assertUnique(string $table, string $field, string $value, int $excludeId): void
+    private static function syncOwner(int $teamId, int $userId, string $role): void
     {
-        $query = Db::table($table)->where($field, $value);
-        if ($excludeId > 0) {
-            $query->where('id', '<>', $excludeId);
+        $team = Db::table('teams')->field('owner_id')->where('id', $teamId)->find();
+        if ($team === null) {
+            return;
         }
-        if ($query->find() !== null) {
-            throw ApiException::validation('字段值已存在', [$field => ['已被其他用户使用']]);
+        if ($role === 'owner') {
+            Db::table('teams')->where('id', $teamId)->update(['owner_id' => $userId]);
+            return;
+        }
+        if ((int) ($team['owner_id'] ?? 0) !== $userId) {
+            return;
+        }
+        $nextOwner = (int) Db::table('team_members')
+            ->where('team_id', $teamId)
+            ->where('role', 'owner')
+            ->where('user_id', '<>', $userId)
+            ->order('id', 'asc')
+            ->value('user_id');
+        if ($nextOwner > 0) {
+            Db::table('teams')->where('id', $teamId)->update(['owner_id' => $nextOwner]);
         }
     }
 

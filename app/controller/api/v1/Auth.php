@@ -17,8 +17,8 @@ class Auth extends ApiController
         $mode = PlatformSettingsService::registrationMode();
         $data = ['mode' => $mode];
         $token = trim((string) $this->request->param('registration_token', ''));
-        if ($token !== '' && in_array($mode, ['invite', 'link'], true)) {
-            $team = RegistrationTokenService::preview($token, $mode);
+        if ($token !== '') {
+            $team = RegistrationTokenService::preview($token);
             if ($team !== null) {
                 $data['team'] = $team;
             }

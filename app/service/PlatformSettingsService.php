@@ -34,7 +34,7 @@ final class PlatformSettingsService
         ],
     ];
 
-    private const MODES = ['open', 'closed', 'invite', 'link'];
+    private const MODES = ['open', 'closed'];
 
     private const THEME_KEYS = [
         'background_color', 'font_family', 'font_size', 'color', 'letter_spacing', 'text_align',
@@ -87,6 +87,9 @@ final class PlatformSettingsService
                 $value
             ) : $value;
         }
+        if (isset($settings['registration_mode'])) {
+            $settings['registration_mode'] = self::normalizeRegistrationMode((string) $settings['registration_mode']);
+        }
 
         return $settings;
     }
@@ -119,7 +122,16 @@ final class PlatformSettingsService
 
     public static function registrationMode(): string
     {
-        return (string) self::get('registration_mode', self::DEFAULTS['registration_mode']);
+        return self::normalizeRegistrationMode((string) self::get('registration_mode', self::DEFAULTS['registration_mode']));
+    }
+
+    private static function normalizeRegistrationMode(string $mode): string
+    {
+        if ($mode === 'invite' || $mode === 'link') {
+            return 'closed';
+        }
+
+        return in_array($mode, self::MODES, true) ? $mode : self::DEFAULTS['registration_mode'];
     }
 
     public static function answerTheme(): array
@@ -251,10 +263,10 @@ final class PlatformSettingsService
         }
         if (array_key_exists('registration_mode', $payload)) {
             $mode = (string) $payload['registration_mode'];
-            if (!in_array($mode, self::MODES, true)) {
-                throw ApiException::validation('注册方式无效', ['registration_mode' => ['可选值：open/closed/invite/link']]);
+            if (!in_array($mode, ['open', 'closed', 'invite', 'link'], true)) {
+                throw ApiException::validation('注册方式无效', ['registration_mode' => ['可选值：open/closed']]);
             }
-            $updates['registration_mode'] = $mode;
+            $updates['registration_mode'] = self::normalizeRegistrationMode($mode);
         }
         if (array_key_exists('answer_theme', $payload)) {
             if (!is_array($payload['answer_theme'])) {

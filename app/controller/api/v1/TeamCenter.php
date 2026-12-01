@@ -42,7 +42,7 @@ class TeamCenter extends ApiController
 
     public function users(): Response
     {
-        return $this->success(TeamCenterService::users($this->teamId()));
+        return $this->success(TeamCenterService::users($this->userId(), $this->teamId()));
     }
 
     public function saveUser(int $id = 0): Response
@@ -57,6 +57,11 @@ class TeamCenter extends ApiController
             $this->teamId(),
             $payload
         ));
+    }
+
+    public function deleteMember(int $id): Response
+    {
+        return $this->success(TeamCenterService::removeMember($this->userId(), $this->teamId(), $id));
     }
 
     public function registrationTokens(): Response

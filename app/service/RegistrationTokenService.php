@@ -9,8 +9,6 @@ use think\facade\Db;
 
 final class RegistrationTokenService
 {
-    private const KINDS = ['invite', 'link'];
-
     public const INVITE_ROLE = 'editor';
 
     public static function index(int $userId, int $teamId): array
@@ -18,7 +16,7 @@ final class RegistrationTokenService
         AccessService::assertManager($userId, $teamId);
 
         $rows = Db::table('registration_tokens')
-            ->field('id,kind,status,max_uses,used_count,expires_at,note,team_id,created_by,created_at,updated_at')
+            ->field('id,status,max_uses,used_count,expires_at,note,team_id,created_by,created_at,updated_at')
             ->where('team_id', $teamId)
             ->order('id', 'desc')
             ->select()
@@ -37,11 +35,7 @@ final class RegistrationTokenService
     {
         AccessService::assertManager($userId, $teamId);
 
-        $kind = (string) ($payload['kind'] ?? 'invite');
-        if (!in_array($kind, self::KINDS, true)) {
-            throw ApiException::validation('令牌类型无效', ['kind' => ['可选值：invite/link']]);
-        }
-        $maxUses = (int) ($payload['max_uses'] ?? ($kind === 'invite' ? 1 : 100));
+        $maxUses = (int) ($payload['max_uses'] ?? 1);
         if ($maxUses < 1 || $maxUses > 10000) {
             throw ApiException::validation('可用次数无效', ['max_uses' => ['请输入 1-10000']]);
         }
@@ -54,7 +48,7 @@ final class RegistrationTokenService
         $token = bin2hex(random_bytes(16));
         $id = (int) Db::table('registration_tokens')->insertGetId([
             'token_hash' => hash('sha256', $token),
-            'kind' => $kind,
+            'kind' => 'invite',
             'status' => 'active',
             'max_uses' => $maxUses,
             'used_count' => 0,
@@ -65,9 +59,9 @@ final class RegistrationTokenService
             'created_at' => date('Y-m-d H:i:s'),
             'updated_at' => date('Y-m-d H:i:s'),
         ]);
-        self::audit($userId, $teamId, 'registration_token_created', ['id' => $id, 'kind' => $kind]);
+        self::audit($userId, $teamId, 'registration_token_created', ['id' => $id]);
 
-        return ['id' => $id, 'token' => $token, 'kind' => $kind, 'max_uses' => $maxUses];
+        return ['id' => $id, 'token' => $token, 'max_uses' => $maxUses];
     }
 
     public static function disable(int $userId, int $teamId, int $id): array
@@ -90,11 +84,8 @@ final class RegistrationTokenService
         return ['id' => $id, 'status' => 'disabled'];
     }
 
-    public static function assertUsable(string $token, string $kind): array
+    public static function assertUsable(string $token): array
     {
-        if (!in_array($kind, self::KINDS, true)) {
-            throw ApiException::authForbidden();
-        }
         $token = trim($token);
         if ($token === '') {
             throw ApiException::validation('请输入注册令牌', ['registration_token' => ['不能为空']]);
@@ -103,7 +94,6 @@ final class RegistrationTokenService
         if (
             $row === null
             || (string) $row['status'] !== 'active'
-            || (string) $row['kind'] !== $kind
             || (int) $row['used_count'] >= (int) $row['max_uses']
             || self::expired((string) ($row['expires_at'] ?? ''))
         ) {
@@ -113,10 +103,10 @@ final class RegistrationTokenService
         return is_array($row) ? $row : $row->toArray();
     }
 
-    public static function preview(string $token, string $kind): ?array
+    public static function preview(string $token): ?array
     {
         try {
-            $row = self::assertUsable($token, $kind);
+            $row = self::assertUsable($token);
         } catch (ApiException $exception) {
             return null;
         }
@@ -136,14 +126,10 @@ final class RegistrationTokenService
         ];
     }
 
-    public static function consume(int $tokenId, string $kind): void
+    public static function consume(int $tokenId): void
     {
-        if (!in_array($kind, self::KINDS, true)) {
-            throw ApiException::authForbidden();
-        }
         $affected = Db::table('registration_tokens')
             ->where('id', $tokenId)
-            ->where('kind', $kind)
             ->where('status', 'active')
             ->where('used_count', '<', Db::raw('max_uses'))
             ->whereRaw('(expires_at IS NULL OR expires_at > ?)', [date('Y-m-d H:i:s')])
