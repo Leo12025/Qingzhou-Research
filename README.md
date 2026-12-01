@@ -1,77 +1,203 @@
-![](https://www.thinkphp.cn/uploads/images/20230630/300c856765af4d8ae758c503185f8739.png)
+# 轻舟调研
 
-ThinkPHP 8
-===============
+轻舟调研是一套基于 ThinkPHP 8 的自托管问卷与考试平台。后端提供问卷、考试、答卷、统计、导出、审批、权限与租户管理能力；管理端和答卷端使用零依赖静态 JavaScript（DOM API + ES5 风格）实现，不引入前端构建链。
 
-## 特性
+## 功能特性
 
-* 基于PHP`8.0+`重构
-* 升级`PSR`依赖
-* 依赖`think-orm`3.0+版本
-* 全新的`think-dumper`服务，支持远程调试
-* 支持`6.0`/`6.1`无缝升级
+- 问卷管理：可视化草稿、丰富题型、逻辑规则、校验规则、版本、发布审批与渠道短链。
+- 答题体验：富文本、图片上传、灯箱预览、草稿自动保存、移动端适配、密码与访问限制。
+- 考试能力：限时、及格分、随机题序、自动判分、人工阅卷、成绩单、结果释放、防作弊事件与最大尝试次数；仅高级团队可用。
+- 高级功能：租户中心按团队开通高级团队，同时解锁考试模式与企微投放；普通团队保留问卷、表单、投票与查询能力，前台提供版本差异展示。
+- 数据消费：队列聚合统计、答卷筛选、CSV/Excel/Word 导出、异步导出任务、签名下载链接。
+- 查询模式：导入 CSV/XLSX，支持单元格图片、关键字查询、默认/隐藏条件、渠道规则、自定义展示列与标题模板，可用于准考证信息和成绩查询。
+- 租户中心：由环境变量指定的平台管理员管理全平台设置（含注册方式）、用户、团队与成员，支持平台级团队合并与拆分的可选数据迁移；团队中心由团队 owner 管理本团队资料、用户、成员和注册令牌；写操作写入审计日志。
+- 注册方式：开放注册、关闭注册、邀请注册、指定链接注册；服务端强制执行，邀请码/链接令牌支持过期与次数限制，并绑定团队，注册后直接进入该团队。
+- 答卷样式：平台级背景色、字体、字号、颜色、字间距和对齐方式，通过短链接口下发并由答卷页应用。
+- 权限与审计：团队角色（viewer/analyst/editor/owner）、敏感字段脱敏、导出权限与操作日志。
 
-> ThinkPHP8的运行环境要求PHP8.0+
+## 界面预览
 
-现在开始，你可以使用官方提供的[ThinkChat](https://chat.topthink.com/)，让你在学习ThinkPHP的旅途中享受私人AI助理服务！
+以下截图来自本地验收环境，展示首页团队版本对比、管理端概览和问卷编辑器的实际界面。
 
-![](https://www.topthink.com/uploads/assistant/20230630/4d1a3f0ad2958b49bb8189b7ef824cb0.png)
+![首页团队版本对比](docs/screenshots/home-plans.png)
 
-ThinkPHP生态服务由[顶想云](https://www.topthink.com)（TOPThink Cloud）提供，为生态提供专业的开发者服务和价值之选。
+首页直接说明普通团队与高级团队的能力边界，考试模式与企微投放归入高级功能。
+
+![管理端数据概览](docs/screenshots/admin-overview.png)
+
+管理端首页汇总问卷状态、回收趋势与最近问卷，便于快速了解团队数据情况。
+
+![问卷编辑器](docs/screenshots/admin-editor.png)
+
+问卷编辑器提供题型面板、可视化画布、问卷设置与逻辑配置；已发布问卷显示“更新发布”，题型面板不再展示内部优先级字样。
+
+## 环境要求
+
+- PHP 8.1+（代码使用 `readonly` 等 PHP 8.1 语法）
+- Composer 2
+- MySQL 5.7+ 或 MySQL 8.0+
+- PHP 扩展：`pdo_mysql`、`mbstring`、`zip`、`json`、`fileinfo`
+- Web 服务器：Nginx 或 Apache，站点根目录指向 `public/`
+
+本地开发可使用 ThinkPHP 内置服务器；生产环境请使用 Nginx/Apache + PHP-FPM。
+
+## 安装部署
+
+```bash
+git clone <repository-url> wj
+cd wj
+composer install --no-dev --optimize-autoloader
+
+cp .example.env .env
+# 编辑 .env：填写数据库、JWT_SECRET、APP_KEY 等
+```
+
+创建数据库并执行迁移：
+
+```bash
+mysql -uroot -p -e "CREATE DATABASE surveyhub DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+php think migrate:run
+```
+
+确保运行时目录可写：
+
+```bash
+mkdir -p runtime public/uploads
+chmod -R 775 runtime public/uploads
+```
+
+本地启动：
+
+```bash
+php think run
+```
+
+浏览器访问：
+
+- 管理端：`http://localhost:8000/admin`
+- 答卷短链：`http://localhost:8000/s/{share_hash}`
+
+生产环境请将 Web 根目录指向 `public/`，并将所有不存在的文件请求重写到 `public/index.php`。务必关闭调试：
+
+```ini
+APP_DEBUG = false
+APP_ENV = production
+```
+
+## 配置说明
+
+`.env` 主要配置项：
+
+| 配置项 | 说明 |
+| --- | --- |
+| `APP_DEBUG` | 生产环境设为 `false` |
+| `APP_ENV` | 环境名称，例如 `production` |
+| `DB_TYPE` / `DB_DRIVER` | 数据库类型，通常为 `mysql` |
+| `DB_HOST` / `DB_PORT` | 数据库地址与端口 |
+| `DB_NAME` / `DB_USER` / `DB_PASS` | 数据库名、账号和密码 |
+| `DB_CHARSET` | 建议使用 `utf8mb4` |
+| `DB_PREFIX` | 表前缀，可留空 |
+| `JWT_SECRET` | JWT 签名密钥，至少 32 字节，请随机生成 |
+| `JWT_ALG` | 签名算法，默认 `HS256` |
+| `JWT_TTL` | Token 有效期（秒），默认 `7200` |
+| `APP_KEY` | 应用密钥，建议 32 字节随机值 |
+| `PLATFORM_ADMIN_USERNAMES` | 平台管理员用户名，多个用英文逗号分隔；仅这些账号可访问租户中心 |
+| `DEFAULT_LANG` | 默认语言，默认 `zh-cn` |
+
+上传文件保存在 `public/uploads/`，附件访问通过签名 URL 控制；请勿将该目录直接开放为静态文件列表。
+
+## 快速使用
+
+1. 打开管理端 `/admin`，注册首个账号。注册时会自动创建团队，该账号为团队 owner。
+2. 进入“问卷管理”创建问卷，配置题型、校验规则、逻辑与访问设置。
+3. 发布问卷后，在“渠道与分享”创建渠道并复制短链。
+4. 答卷人打开短链填写；答卷数据进入统计与答卷明细。
+5. 在统计页按渠道、时间、地区、状态筛选，并创建异步导出任务。
+6. 期末考试类问卷可在“阅卷中心”评分，成绩单按释放策略展示。
+7. 需要查询场景时，创建“查询模式”问卷，导入 CSV/XLSX，配置关键字列、隐藏/默认条件、渠道规则和展示列。
+8. 平台管理员在“租户中心”配置平台设置、注册方式、全平台用户、团队与成员；团队 owner 在“团队中心”管理本团队资料、用户、成员和注册令牌。
+9. 平台管理员可在“租户中心 → 团队管理”合并或拆分团队。默认仅调整成员归属；合并可勾选同时迁移问卷与附件数据，并可决定是否保留源团队（不保留时需无残留数据）；拆分可勾选带走所选成员在团队内的记录及其创建的问卷。唯一键冲突会跳过并阻止删除源团队。
+
+### 注册方式
+
+在“租户中心 → 平台设置”中选择：
+
+- `open`：开放注册，保持默认行为。
+- `closed`：关闭注册，注册接口直接返回 403。
+- `invite`：邀请注册，必须填写有效邀请码；默认单次使用，注册后加入令牌所属团队。
+- `link`：指定链接注册，必须携带有效注册链接令牌；可配置多次使用，注册后加入令牌所属团队。
+
+令牌在“团队中心 → 注册令牌”按当前团队生成，可设置可用次数、过期时间和备注，并可直接复制注册链接。注册链接会自动预填令牌、展示“将加入团队”；注册成功后以 `editor` 角色进入该团队。令牌消费与账号创建在同一事务内完成。
+
+### 答卷页自定义样式
+
+在“租户中心 → 平台设置”中编辑答卷样式：背景色、字体、字号、字体颜色、字间距、对齐方式。保存后短链页会自动应用新样式，无需重新发布问卷。
+
+### 图片与附件
+
+- 支持格式：PNG、JPG/JPEG、GIF、WebP；单文件最大 10MB。答题端富文本插图每题最多 5 张，仅富文本题支持上传。
+- 上传凭证：管理端通过 `POST /api/v1/uploads/sign` 获取凭证并回调 `/api/v1/uploads/callback`；答题端通过 `POST /api/s/sessions/{token}/uploads/sign` 获取凭证并回调对应会话地址。凭证有效期 10 分钟，绑定团队、归属对象以及答题会话/题目，回调时二次校验，避免跨团队或跨题目写入。
+- 存储路径：文件写入 `public/uploads/team/{团队ID}/{YYYYMMDD}/{随机名}.{扩展名}`。读取统一走 `/api/v1/attachments/{id}/download` 签名链接，默认 1 小时有效；导出任务的下载链接为一次性签名 URL，首次消费后失效。
+- 富文本图片：保存时只接受 `data-attachment-id` 形式的引用，不接受裸 `/uploads/...` 路径；没有附件 ID 的 `<img>` 会被清洗移除。答题端和查询模式渲染时再按附件 ID 换取签名 URL。
+- 图片预览：答题端点击富文本图片可打开灯箱预览；查询模式支持导入 XLSX 单元格图片，按行列坐标对应到数据行，并在查询结果中以签名图片展示。
+- 生命周期：附件与题目、选项、问卷、成功页或答题会话建立引用；取消引用后会清理无人引用的孤儿文件。团队合并/拆分时，只有勾选数据迁移才会携带附件。
+- 部署要求：生产环境不要开放 `public/uploads/` 目录浏览，并应限制该目录的直接静态访问，仅通过签名下载入口提供文件。
+
+## 项目结构
+
+```text
+app/
+  controller/api/         v1 管理端 API 与 s 答题端 API
+  service/                业务逻辑（问卷、考试、统计、导出、查询、租户等）
+  middleware/             认证、幂等、CORS、TraceId
+  exception/              统一 API 异常
+config/                   应用、数据库、缓存、文件系统等配置
+database/migrations/      Phinx 迁移
+public/
+  index.php               前端控制器
+  static/admin/           管理端静态资源
+  static/answer/          答卷端静态资源
+  static/home/            首页静态资源
+  uploads/                运行时上传目录（不提交）
+route/app.php             路由定义
+tools/                    辅助脚本
+迭代.md                    迭代计划与验收记录
+问卷调查平台开发文档.md      接口与产品说明
+```
+
+## 开发与检查
+
+```bash
+# PHP 语法检查
+find app -name '*.php' -print0 | xargs -0 -n1 php -l
+
+# 空白与差异检查
+git diff --check
+
+# 迁移状态
+php think migrate:status
+
+# 禁用 API 检查（应无输出）
+grep -R -n -E 'innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function' public/static
+```
+
+前端静态资源通过 URL 查询串版本号缓存刷新；修改 `admin` 或 `answer` 的 JS/CSS 后，请同步更新对应 `index.html` 中的 `?v=`。
+
+## 发布前检查清单
+
+- `.env` 未提交，且生产环境使用独立强随机 `JWT_SECRET` 与 `APP_KEY`。
+- `APP_DEBUG=false`，错误详情不对外暴露。
+- Web 根目录指向 `public/`，`runtime/` 与 `public/uploads/` 可写但不提交内容。
+- 已执行 `php think migrate:run`，`php think migrate:status` 显示全部为 `up`。
+- 已检查上传目录不会被 Web 服务器直接目录浏览。
+- 管理端与答卷端资源版本号已更新。
+- 注册方式、`PLATFORM_ADMIN_USERNAMES` 平台管理员账号与审计日志符合部署要求。
 
 ## 文档
 
-[完全开发手册](https://doc.thinkphp.cn)
+- 接口与数据模型：`问卷调查平台开发文档.md`
+- 迭代范围与验收记录：`迭代.md`
 
+## 许可证
 
-## 赞助
-
-全新的[赞助计划](https://www.thinkphp.cn/sponsor)可以让你通过我们的网站、手册、欢迎页及GIT仓库获得巨大曝光，同时提升企业的品牌声誉，也更好保障ThinkPHP的可持续发展。
-
-[![](https://www.thinkphp.cn/sponsor/special.svg)](https://www.thinkphp.cn/sponsor/special)
-
-[![](https://www.thinkphp.cn/sponsor.svg)](https://www.thinkphp.cn/sponsor)
-
-## 安装
-
-~~~
-composer create-project topthink/think tp
-~~~
-
-启动服务
-
-~~~
-cd tp
-php think run
-~~~
-
-然后就可以在浏览器中访问
-
-~~~
-http://localhost:8000
-~~~
-
-如果需要更新框架使用
-~~~
-composer update topthink/framework
-~~~
-
-## 命名规范
-
-`ThinkPHP`遵循PSR-2命名规范和PSR-4自动加载规范。
-
-## 参与开发
-
-直接提交PR或者Issue即可
-
-## 版权信息
-
-ThinkPHP遵循Apache2开源协议发布，并提供免费使用。
-
-本项目包含的第三方源码和二进制文件之版权信息另行标注。
-
-版权所有Copyright © 2006-2024 by ThinkPHP (http://thinkphp.cn) All rights reserved。
-
-ThinkPHP® 商标和著作权所有者为上海顶想信息科技有限公司。
-
-更多细节参阅 [LICENSE.txt](LICENSE.txt)
+本项目基于 ThinkPHP 8 构建，遵循 Apache 2.0 开源协议。详见 `LICENSE.txt`。
