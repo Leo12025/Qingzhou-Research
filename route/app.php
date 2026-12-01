@@ -41,15 +41,80 @@ Route::get('think', function () {
 Route::get('hello/:name', 'index/hello');
 
 Route::get('api/v1/ping', 'api.v1.Ping/index');
+Route::get('api/v1/auth/registration-config', 'api.v1.Auth/registrationConfig');
 Route::post('api/v1/auth/register', 'api.v1.Auth/register');
 Route::post('api/v1/auth/login', 'api.v1.Auth/login');
 
 // 签名下载链接无需 Bearer 头，凭证本身携带团队与文件归属。
 Route::get('api/v1/attachments/:id/download', 'api.v1.Upload/download');
 
+// 企微 OAuth 回调由企微服务器/浏览器直接访问，团队 ID 固化在路径中，不走 Bearer 鉴权。
+Route::get('api/v1/wecom/callback/:teamId', 'api.v1.Wecom/callback');
+
+Route::group('api/open/v1', function () {
+    Route::get('surveys/:id/stats', 'api.v1.OpenData/stats');
+    Route::get('surveys/:id/responses', 'api.v1.OpenData/responses');
+    Route::get('surveys', 'api.v1.OpenData/surveys');
+});
+
 Route::group('api/v1', function () {
     Route::get('auth/me', 'api.v1.Auth/me');
+    Route::put('tenant/settings', 'api.v1.Tenant/saveSettings');
+    Route::get('tenant/users', 'api.v1.Tenant/users');
+    Route::post('tenant/users', 'api.v1.Tenant/saveUser');
+    Route::put('tenant/users/:id', 'api.v1.Tenant/saveUser');
+    Route::get('tenant/teams', 'api.v1.Tenant/teams');
+    Route::post('tenant/teams/merge', 'api.v1.Tenant/mergeTeams');
+    Route::post('tenant/teams/split', 'api.v1.Tenant/splitTeam');
+    Route::post('tenant/teams', 'api.v1.Tenant/createTeam');
+    Route::put('tenant/teams/:id', 'api.v1.Tenant/updateTeam');
+    Route::post('tenant/members', 'api.v1.Tenant/addMember');
+    Route::put('tenant/members/:id', 'api.v1.Tenant/updateMember');
+    Route::delete('tenant/members/:id', 'api.v1.Tenant/deleteMember');
+    Route::get('tenant', 'api.v1.Tenant/index');
+    Route::get('team-center/users', 'api.v1.TeamCenter/users');
+    Route::post('team-center/users', 'api.v1.TeamCenter/saveUser');
+    Route::put('team-center/users/:id', 'api.v1.TeamCenter/saveUser');
+    Route::get('team-center/members', 'api.v1.TeamCenter/members');
+    Route::post('team-center/members', 'api.v1.TeamCenter/addMember');
+    Route::put('team-center/members/:id', 'api.v1.TeamCenter/updateMember');
+    Route::delete('team-center/members/:id', 'api.v1.TeamCenter/deleteMember');
+    Route::get('team-center/registration-tokens', 'api.v1.TeamCenter/registrationTokens');
+    Route::post('team-center/registration-tokens', 'api.v1.TeamCenter/createRegistrationToken');
+    Route::put('team-center/registration-tokens/:id', 'api.v1.TeamCenter/disableRegistrationToken');
+    Route::get('team-center', 'api.v1.TeamCenter/index');
+    Route::put('team-center', 'api.v1.TeamCenter/updateTeam');
     Route::get('dashboard/overview', 'api.v1.Dashboard/overview');
+    Route::get('dashboard/board', 'api.v1.Dashboard/board');
+    Route::get('open-platform/tokens', 'api.v1.OpenPlatform/tokens');
+    Route::post('open-platform/tokens', 'api.v1.OpenPlatform/createToken');
+    Route::delete('open-platform/tokens/:id', 'api.v1.OpenPlatform/revokeToken');
+    Route::get('open-platform/endpoints', 'api.v1.OpenPlatform/endpoints');
+    Route::post('open-platform/endpoints', 'api.v1.OpenPlatform/saveEndpoint');
+    Route::put('open-platform/endpoints/:id', 'api.v1.OpenPlatform/saveEndpoint');
+    Route::delete('open-platform/endpoints/:id', 'api.v1.OpenPlatform/deleteEndpoint');
+    Route::get('open-platform/deliveries', 'api.v1.OpenPlatform/deliveries');
+    Route::group('wecom', function () {
+        Route::get('config', 'api.v1.Wecom/config');
+        Route::put('config', 'api.v1.Wecom/saveConfig');
+        Route::get('departments', 'api.v1.Wecom/departments');
+        Route::post('departments/import', 'api.v1.Wecom/importDirectory');
+        Route::get('members', 'api.v1.Wecom/members');
+        Route::post('members', 'api.v1.Wecom/bindMember');
+        Route::delete('members/:id', 'api.v1.Wecom/unbindMember');
+        Route::post('messages/:id/send', 'api.v1.Wecom/send');
+        Route::get('messages', 'api.v1.Wecom/messages');
+        Route::post('messages', 'api.v1.Wecom/queueMessage');
+    })->middleware(\app\middleware\AdvancedFeature::class);
+    Route::get('trust/surveys/:id/chain', 'api.v1.Insight/chain');
+    Route::post('trust/surveys/:id/anchor', 'api.v1.Insight/anchor');
+    Route::get('ai/templates', 'api.v1.Insight/templates');
+    Route::post('ai/tasks/:id/run', 'api.v1.Insight/runTask');
+    Route::get('ai/tasks', 'api.v1.Insight/tasks');
+    Route::post('ai/tasks', 'api.v1.Insight/createTask');
+    Route::get('ai/reports', 'api.v1.Insight/reports');
+    Route::get('insights/overview', 'api.v1.Insight/insights');
+    Route::post('insights/events', 'api.v1.Insight/recordEvent');
     Route::get('question-types', 'api.v1.QuestionType/index');
 
     Route::post('uploads/sign', 'api.v1.Upload/sign');
@@ -74,6 +139,11 @@ Route::group('api/v1', function () {
 
     Route::get('surveys/:id/stats', 'api.v1.Survey/stats');
     Route::get('surveys/:id/responses', 'api.v1.Survey/responses');
+    Route::post('surveys/:id/query/import', 'api.v1.Query/import');
+    Route::get('surveys/:id/query/config', 'api.v1.Query/config');
+    Route::put('surveys/:id/query/config', 'api.v1.Query/saveConfig');
+    Route::post('surveys/:id/exports', 'api.v1.Export/create');
+    Route::get('exports/:jobId', 'api.v1.Export/status');
     Route::get('surveys/:id/versions', 'api.v1.Survey/versions');
     Route::get('surveys/:id/channels', 'api.v1.Survey/channels');
     Route::post('surveys/:id/channels', 'api.v1.Survey/createChannel');
@@ -85,10 +155,10 @@ Route::group('api/v1', function () {
     Route::post('surveys/:id/close', 'api.v1.Survey/close');
     Route::post('surveys/:id/duplicate', 'api.v1.Survey/duplicate');
     Route::post('surveys/:id/withdraw-approval', 'api.v1.Survey/withdrawApproval');
-    Route::get('exams/:id/review-items', 'api.v1.Exam/reviewItems');
-    Route::get('exams/:id/attempts', 'api.v1.Exam/attempts');
-    Route::post('exam-attempts/:id/grade', 'api.v1.ExamAttempt/grade');
-    Route::get('exam-attempts/:id/report', 'api.v1.ExamAttempt/report');
+    Route::get('exams/:id/review-items', 'api.v1.Exam/reviewItems')->middleware(\app\middleware\AdvancedFeature::class);
+    Route::get('exams/:id/attempts', 'api.v1.Exam/attempts')->middleware(\app\middleware\AdvancedFeature::class);
+    Route::post('exam-attempts/:id/grade', 'api.v1.ExamAttempt/grade')->middleware(\app\middleware\AdvancedFeature::class);
+    Route::get('exam-attempts/:id/report', 'api.v1.ExamAttempt/report')->middleware(\app\middleware\AdvancedFeature::class);
     Route::delete('surveys/:id', 'api.v1.Survey/delete');
     Route::get('surveys/:id', 'api.v1.Survey/read');
     Route::get('surveys', 'api.v1.Survey/index');
@@ -101,6 +171,7 @@ Route::group('api/v1', function () {
 Route::group('api/s', function () {
     Route::get('links/:hash', 'api.s.Link/show');
     Route::post('links/:hash/sessions', 'api.s.Link/createSession');
+    Route::post('links/:hash/query', 'api.s.Query/search');
     Route::post('sessions/:token/uploads/sign', 'api.s.Session/uploadSign');
     Route::post('sessions/:token/uploads/callback', 'api.s.Session/uploadCallback');
     Route::get('sessions/:token/attachments/:id/signed-url', 'api.s.Session/attachmentSignedUrl');
