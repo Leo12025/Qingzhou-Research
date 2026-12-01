@@ -13,7 +13,8 @@ class ExamEvent extends ApiController
     public function record(string $token): Response
     {
         $type = trim((string) $this->request->param('type', ''));
+        $eventId = trim((string) $this->request->param('event_id', ''));
 
-        return $this->success(ExamService::recordEvent($token, $type));
+        return $this->success(ExamService::recordEvent($token, $type, $eventId));
     }
 }

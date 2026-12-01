@@ -29,6 +29,7 @@ final class AnswerService
             'version_id' => (int) ($survey['current_version_id'] ?? 0),
             'version_no' => $snapshot['version_no'] ?? null,
             'settings' => self::sanitizeSettings($snapshot['settings'] ?? [], $surveyId),
+            'answer_theme' => PlatformSettingsService::answerTheme(),
             'requires_password' => (string) (self::settings($surveyId)['access_password'] ?? '') !== '',
             'question_count' => count(AnswerValidator::questionMap($snapshot)),
         ];
@@ -60,6 +61,7 @@ final class AnswerService
             'ip' => $context['ip'] ?? null,
             'user_agent' => $context['user_agent'] ?? null,
             'device_fingerprint' => $context['device_fingerprint'] ?? null,
+            'trusted_identity' => $context['trusted_identity'] ?? null,
             'status' => 'in_progress',
             'started_at' => $now,
             'updated_at' => $now,
@@ -75,6 +77,7 @@ final class AnswerService
                     'session_id' => $sessionId,
                     'user_id' => (int) ($sessionData['respondent_id'] ?? 0),
                     'device_fingerprint' => $sessionData['device_fingerprint'] ?? null,
+                    'trusted_identity' => $sessionData['trusted_identity'] ?? null,
                 ]));
                 if (!empty($exam['deadline_at'])) {
                     $expiresAt = (string) $exam['deadline_at'];
@@ -265,7 +268,7 @@ final class AnswerService
             ]);
         }
 
-        $session = self::requireSession($token, true);
+        $session = self::requireSession($token, true, false, true);
         if ((string) $session['status'] === 'submitted') {
             return self::result($token);
         }
@@ -280,10 +283,10 @@ final class AnswerService
             }
         }
         [$answers, $hiddenCodes] = self::applyLogic($session, $validationSnapshot, $answers);
-        $context = [
+        $context = array_merge($context, [
             'team_id' => (int) ($session['team_id'] ?? 0),
             'session_id' => (int) $session['id'],
-        ];
+        ]);
         $validated = AnswerValidator::validate($validationSnapshot, $answers, false, $hiddenCodes, $context);
         $now = date('Y-m-d H:i:s');
 
@@ -354,12 +357,41 @@ final class AnswerService
             return self::result($token);
         }
 
+        // 统计聚合在提交事务完成后回写，失败不影响答卷与考试判分结果。
+        try {
+            SurveyStatsService::incrementAggregates($surveyId, (int) $recordId, $validated);
+        } catch (Throwable $exception) {
+            // 聚合失败由后续补偿或实时查询兜底。
+        }
+
+        try {
+            WebhookService::dispatch(
+                'answer.submitted',
+                (int) ($session['team_id'] ?? 0),
+                $surveyId,
+                'answer:' . (int) $recordId . ':submitted',
+                ['record_id' => (int) $recordId, 'submitted_at' => $now]
+            );
+        } catch (Throwable $exception) {
+            // Webhook 失败不回滚答卷提交，失败记录已写入投递日志。
+        }
+
+        try {
+            TrustChainService::appendAnswer($surveyId, (int) $recordId, [
+                'submitted_at' => $now,
+                'status' => 'valid',
+                'channel_id' => isset($session['channel_id']) ? (int) $session['channel_id'] : null,
+            ]);
+        } catch (Throwable $exception) {
+            // 可信链失败不回滚答卷提交，可由后续补偿重建。
+        }
+
         return self::result($token);
     }
 
     public static function result(string $token): array
     {
-        $session = self::requireSession($token, false, true);
+        $session = self::requireSession($token, false, true, true);
         if ((string) $session['status'] !== 'submitted') {
             throw ApiException::surveyStateConflict('答卷尚未提交');
         }
@@ -399,7 +431,8 @@ final class AnswerService
     private static function requireSession(
         string $token,
         bool $allowSubmitted = false,
-        bool $requireSubmitted = false
+        bool $requireSubmitted = false,
+        bool $autoFinalize = false
     ): array {
         $row = Db::table('answer_sessions')
             ->join('surveys', 'surveys.id=answer_sessions.survey_id')
@@ -415,7 +448,22 @@ final class AnswerService
         $submitted = (string) ($session['status'] ?? '') === 'submitted';
         if (!$submitted && !empty($session['expires_at'])
             && strtotime((string) $session['expires_at']) <= time()) {
-            throw ApiException::of('SESSION_EXPIRED', '答题会话已过期，请重新开始', 410);
+            if ($autoFinalize && (string) ($session['survey_type'] ?? '') === 'exam') {
+                ExamService::finalizeExpiredAttempt($token, $session);
+                $reloaded = Db::table('answer_sessions')
+                    ->join('surveys', 'surveys.id=answer_sessions.survey_id')
+                    ->field('answer_sessions.*, surveys.team_id AS team_id, surveys.type AS survey_type')
+                    ->where('answer_sessions.token', $token)
+                    ->whereNull('surveys.deleted_at')
+                    ->find();
+                if ($reloaded !== null) {
+                    $session = is_array($reloaded) ? $reloaded : $reloaded->toArray();
+                    $submitted = (string) ($session['status'] ?? '') === 'submitted';
+                }
+            }
+            if (!$submitted) {
+                throw ApiException::of('SESSION_EXPIRED', '答题会话已过期，请重新开始', 410);
+            }
         }
 
         if ($submitted && !$allowSubmitted && !$requireSubmitted) {

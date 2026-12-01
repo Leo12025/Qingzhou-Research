@@ -6,12 +6,77 @@ namespace app\service;
 
 use app\exception\ApiException;
 use think\facade\Db;
+use Throwable;
 
 final class ExamService
 {
+    public const DEVICE_COOKIE = 'wj_device';
+
+    private const DEVICE_TTL = 31536000;
     private const EVENT_TYPES = ['blur', 'copy', 'paste', 'cut', 'contextmenu', 'fullscreen_exit'];
 
     private const OBJECTIVE_TYPES = DraftValidator::OBJECTIVE_EXAM_TYPES;
+
+    /**
+     * 服务端签发/校验设备凭证，替代客户端自报指纹作为尝试次数口径。
+     *
+     * @return array{identity: string, token: string}
+     */
+    public static function resolveDeviceCredential(?string $token): array
+    {
+        $token = trim((string) $token);
+        $claims = self::decodeDeviceToken($token);
+        if ($claims !== null) {
+            return [
+                'identity' => (string) $claims['id'],
+                'token' => $token,
+            ];
+        }
+
+        $identity = bin2hex(random_bytes(16));
+
+        return [
+            'identity' => $identity,
+            'token' => self::encodeDeviceToken($identity),
+        ];
+    }
+
+    private static function encodeDeviceToken(string $identity): string
+    {
+        $payload = [
+            'id' => $identity,
+            'exp' => time() + self::DEVICE_TTL,
+        ];
+        $json = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $encoded = rtrim(strtr(base64_encode($json), '+/', '-_'), '=');
+
+        return $encoded . '.' . hash_hmac('sha256', $encoded, (string) env('APP_KEY', 'change-me'));
+    }
+
+    private static function decodeDeviceToken(string $token): ?array
+    {
+        if ($token === '') {
+            return null;
+        }
+        $parts = explode('.', $token, 2);
+        if (count($parts) !== 2 || $parts[0] === '' || $parts[1] === '') {
+            return null;
+        }
+        if (!hash_equals(hash_hmac('sha256', $parts[0], (string) env('APP_KEY', 'change-me')), $parts[1])) {
+            return null;
+        }
+        $json = base64_decode(strtr($parts[0], '-_', '+/'), true);
+        if ($json === false) {
+            return null;
+        }
+        $claims = json_decode($json, true);
+        if (!is_array($claims) || (int) ($claims['exp'] ?? 0) <= time()) {
+            return null;
+        }
+        $identity = trim((string) ($claims['id'] ?? ''));
+
+        return $identity === '' ? null : ['id' => $identity];
+    }
 
     public static function syncPaper(int $surveyId, int $teamId, array $draft): void
     {
@@ -198,7 +263,8 @@ final class ExamService
 
         $fingerprint = trim(self::stringValue($context['device_fingerprint'] ?? ($sessionRow['device_fingerprint'] ?? '')));
         $userId = (int) ($context['user_id'] ?? ($sessionRow['respondent_id'] ?? 0));
-        $existing = self::countAttempts($paper, $surveyId, $teamId, $userId, $fingerprint);
+        $trustedIdentity = trim(self::stringValue($context['trusted_identity'] ?? ($sessionRow['trusted_identity'] ?? '')));
+        $existing = self::countAttempts($paper, $surveyId, $teamId, $userId, $fingerprint, $trustedIdentity);
         $maxAttempts = max(1, (int) $paper['max_attempts']);
         if ($existing >= $maxAttempts) {
             throw ApiException::validation('已达到最大作答次数');
@@ -219,6 +285,7 @@ final class ExamService
             'paper_id' => (int) $paper['id'],
             'session_id' => $sessionId,
             'user_id' => $userId > 0 ? $userId : null,
+            'trusted_identity' => $trustedIdentity !== '' ? $trustedIdentity : null,
             'attempt_no' => $existing + 1,
             'started_at' => $now,
             'submitted_at' => null,
@@ -387,6 +454,102 @@ final class ExamService
 
         $attempt = self::findAttemptInternal($attemptId);
         return self::buildReport($attempt, $paper, true);
+    }
+
+    /**
+     * 限时考试到点后的服务端兜底交卷：用已自动保存的答案完成判分与汇总。
+     */
+    public static function finalizeExpiredAttempt(string $token, array $session): ?array
+    {
+        if ((string) ($session['survey_type'] ?? '') !== 'exam') {
+            return null;
+        }
+        $attempt = self::findAttemptBySession($token, $session);
+        if ($attempt === null || (string) ($attempt['status'] ?? '') !== 'in_progress') {
+            return null;
+        }
+
+        $deadline = (string) ($attempt['deadline_at'] ?? ($session['expires_at'] ?? ''));
+        if ($deadline === '' || strtotime($deadline) > time()) {
+            return null;
+        }
+
+        $sessionId = (int) ($session['id'] ?? 0);
+        $surveyId = (int) ($session['survey_id'] ?? 0);
+        $teamId = (int) ($session['team_id'] ?? 0);
+        $attemptId = (int) $attempt['id'];
+        $now = self::now();
+
+        $existingRecord = Db::table('answer_records')->where('session_id', $sessionId)->find();
+        if ($existingRecord !== null) {
+            Db::table('answer_sessions')->where('id', $sessionId)->update([
+                'status' => 'submitted',
+                'updated_at' => $now,
+            ]);
+
+            return self::finalizeAttempt($attemptId);
+        }
+
+        $savedRows = self::rows(Db::table('answers')
+            ->where('session_id', $sessionId)
+            ->where('record_id', 0)
+            ->select());
+
+        Db::startTrans();
+        try {
+            $recordId = (int) Db::table('answer_records')->insertGetId([
+                'survey_id' => $surveyId,
+                'version_id' => (int) ($session['version_id'] ?? 0),
+                'session_id' => $sessionId,
+                'channel_id' => $session['channel_id'] ?? null,
+                'invitation_id' => $session['invitation_id'] ?? null,
+                'respondent_id' => $session['respondent_id'] ?? null,
+                'ip' => $session['ip'] ?? null,
+                'region_json' => '[]',
+                'duration_sec' => max(0, strtotime($now) - strtotime((string) ($session['started_at'] ?? $now))),
+                'status' => 'valid',
+                'invalid_reason' => null,
+                'idempotency_key' => 'auto:' . $sessionId,
+                'submitted_at' => $now,
+            ]);
+            foreach ($savedRows as $row) {
+                Db::table('answers')->where('id', (int) $row['id'])->update(['record_id' => $recordId]);
+            }
+            Db::table('exam_attempts')->where('id', $attemptId)->update([
+                'status' => 'submitted',
+                'submitted_at' => $now,
+            ]);
+            Db::table('answer_sessions')->where('id', $sessionId)->update([
+                'status' => 'submitted',
+                'updated_at' => $now,
+            ]);
+            Db::commit();
+        } catch (Throwable $exception) {
+            Db::rollback();
+            throw $exception;
+        }
+
+        $snapshot = SurveyService::snapshotForSurvey($surveyId, (int) ($session['version_id'] ?? 0));
+        $validated = [];
+        foreach ($savedRows as $row) {
+            $validated[] = [
+                'question_code' => strtoupper((string) ($row['question_code'] ?? '')),
+                'question_id' => (int) ($row['question_id'] ?? 0),
+                'question_type' => (string) ($row['question_type'] ?? ''),
+                'answer_text' => $row['answer_text'] ?? null,
+                'answer_json' => self::decode($row['answer_json'] ?? null),
+                'is_sensitive' => (int) ($row['is_sensitive'] ?? 0),
+            ];
+        }
+
+        self::grade($token, $session, $snapshot, $validated, $recordId);
+        try {
+            SurveyStatsService::incrementAggregates($surveyId, $recordId, $validated);
+        } catch (Throwable $exception) {
+            // 聚合失败不影响自动交卷结果。
+        }
+
+        return self::finalizeAttempt($attemptId);
     }
 
     public static function result(string $token, array $session, array $record, array $base): array
@@ -638,7 +801,7 @@ final class ExamService
         ];
     }
 
-    public static function recordEvent(string $token, string $type): array
+    public static function recordEvent(string $token, string $type, string $eventId = ''): array
     {
         $type = strtolower(trim($type));
         if (!in_array($type, self::EVENT_TYPES, true)) {
@@ -654,33 +817,55 @@ final class ExamService
         if ($session === null) {
             throw ApiException::shareHashNotFound();
         }
-
-        $attemptRow = Db::table('exam_attempts')
-            ->field('id')
+        $attemptRow = self::toArray(Db::table('exam_attempts')
+            ->field('id,status,cheat_count')
             ->where('session_id', (int) $session['id'])
             ->order('id', 'desc')
-            ->find();
-        $attemptId = $attemptRow === null ? null : (int) $attemptRow['id'];
+            ->find());
+        if (
+            $attemptRow === null
+            || (string) ($session['status'] ?? '') === 'submitted'
+            || (string) ($attemptRow['status'] ?? '') !== 'in_progress'
+        ) {
+            return ['count' => (int) ($attemptRow['cheat_count'] ?? 0)];
+        }
+        $attemptId = (int) $attemptRow['id'];
+        $count = (int) ($attemptRow['cheat_count'] ?? 0);
 
-        Db::table('exam_events')->insert([
-            'team_id' => (int) $session['team_id'],
-            'survey_id' => (int) $session['survey_id'],
-            'session_id' => (int) $session['id'],
-            'attempt_id' => $attemptId,
-            'event_type' => $type,
-            'payload_json' => null,
-            'created_at' => self::now(),
-        ]);
-
-        $count = 0;
-        if ($attemptId !== null) {
-            Db::table('exam_attempts')->where('id', $attemptId)->update([
-                'cheat_count' => Db::raw('cheat_count + 1'),
-            ]);
-            $count = (int) Db::table('exam_attempts')->where('id', $attemptId)->value('cheat_count');
+        $eventId = trim($eventId);
+        if ($eventId !== '') {
+            $duplicate = Db::table('exam_events')
+                ->where('session_id', (int) $session['id'])
+                ->where('event_id', $eventId)
+                ->find();
+            if ($duplicate !== null) {
+                return ['count' => $count];
+            }
         }
 
-        return ['count' => $count];
+        try {
+            Db::table('exam_events')->insert([
+                'team_id' => (int) $session['team_id'],
+                'survey_id' => (int) $session['survey_id'],
+                'session_id' => (int) $session['id'],
+                'attempt_id' => $attemptId,
+                'event_id' => $eventId !== '' ? $eventId : null,
+                'event_type' => $type,
+                'payload_json' => null,
+                'created_at' => self::now(),
+            ]);
+        } catch (Throwable $exception) {
+            if (stripos($exception->getMessage(), 'duplicate') !== false) {
+                return ['count' => $count];
+            }
+            throw $exception;
+        }
+
+        Db::table('exam_attempts')->where('id', $attemptId)->update([
+            'cheat_count' => Db::raw('cheat_count + 1'),
+        ]);
+
+        return ['count' => (int) Db::table('exam_attempts')->where('id', $attemptId)->value('cheat_count')];
     }
 
     private static function findSurvey(int $surveyId, int $teamId): array
@@ -767,7 +952,7 @@ final class ExamService
             $surveyId = (int) $attempt['survey_id'];
             $allowed = $requireEdit
                 ? AccessService::canEditSurvey($userId, $surveyId)
-                : AccessService::canViewSurvey($userId, $surveyId);
+                : AccessService::canReviewExam($userId, $surveyId);
             if (!$allowed) {
                 throw ApiException::authForbidden();
             }
@@ -781,7 +966,8 @@ final class ExamService
         int $surveyId,
         int $teamId,
         int $userId,
-        string $fingerprint
+        string $fingerprint,
+        string $trustedIdentity = ''
     ): int {
         $base = Db::table('exam_attempts')
             ->join('answer_sessions', 'answer_sessions.id = exam_attempts.session_id')
@@ -790,6 +976,10 @@ final class ExamService
             ->where('surveys.id', $surveyId)
             ->where('surveys.team_id', $teamId)
             ->whereNull('surveys.deleted_at');
+
+        if ($trustedIdentity !== '') {
+            return (int) (clone $base)->where('exam_attempts.trusted_identity', $trustedIdentity)->count();
+        }
 
         $byUser = 0;
         if ($userId > 0) {
@@ -1360,7 +1550,9 @@ final class ExamService
             ->where('surveys.team_id', (int) ($attempt['team_id'] ?? 0))
             ->whereNull('surveys.deleted_at');
 
-        if ((int) ($attempt['user_id'] ?? 0) > 0) {
+        if (trim((string) ($attempt['trusted_identity'] ?? '')) !== '') {
+            $query->where('exam_attempts.trusted_identity', (string) $attempt['trusted_identity']);
+        } elseif ((int) ($attempt['user_id'] ?? 0) > 0) {
             $query->where('exam_attempts.user_id', (int) $attempt['user_id']);
         } elseif (trim((string) ($attempt['device_fingerprint'] ?? '')) !== '') {
             $query->where('answer_sessions.device_fingerprint', (string) $attempt['device_fingerprint']);
