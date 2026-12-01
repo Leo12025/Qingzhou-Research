@@ -44,6 +44,7 @@
   ];
 
   var OPTION_TYPES = { single_choice: 1, multiple_choice: 1, dropdown: 1, list: 1, image_choice: 1, ranking: 1 };
+  var OTHER_TYPES = { single_choice: 1, multiple_choice: 1 };
   var SINGLE_TYPES = { single_choice: 1, dropdown: 1, image_choice: 1 };
   var MULTI_TYPES = { multiple_choice: 1, list: 1, ranking: 1, percentage: 1 };
   var NUMBER_TYPES = { number: 1, rating: 1, slider: 1, calculation: 1 };
@@ -1952,7 +1953,16 @@
       settings: settings,
       options: Array.isArray(item.options) ? item.options.map(function (option) {
         var opt = option && typeof option === 'object' ? option : {};
-        return { id: opt.id, db_id: opt.db_id, code: toText(opt.code) || 'A', label: toText(opt.label), score: opt.score === undefined || opt.score === null || opt.score === '' ? null : number(opt.score, 0) };
+        return {
+          id: opt.id,
+          db_id: opt.db_id,
+          code: toText(opt.code) || 'A',
+          label: toText(opt.label),
+          sort_order: opt.sort_order === undefined || opt.sort_order === null ? 0 : number(opt.sort_order, 0),
+          is_exclusive: !!opt.is_exclusive,
+          is_other: !!opt.is_other,
+          score: opt.score === undefined || opt.score === null || opt.score === '' ? null : number(opt.score, 0)
+        };
       }) : []
     };
   }
@@ -2422,7 +2432,7 @@
           if (OPTION_TYPES[question.type] && question.options.length) {
             var preview = el('div', { class: 'option-preview' });
             question.options.slice(0, 8).forEach(function (option) {
-              preview.appendChild(el('span', { text: option.code + '. ' + (option.label || '未命名选项') }));
+              preview.appendChild(el('span', { text: option.code + '. ' + (option.label || '未命名选项') + (option.is_other ? '（可填写）' : '') }));
             });
             card.appendChild(preview);
           }
@@ -3090,6 +3100,19 @@
         labelInput.addEventListener('input', function () { option.label = labelInput.value; markDirty(); renderCanvas(); });
         var scoreInput = el('input', { class: 'input', type: 'number', value: option.score === null ? '' : option.score, placeholder: '分值' });
         scoreInput.addEventListener('input', function () { option.score = scoreInput.value === '' ? null : number(scoreInput.value, 0); markDirty(); });
+        var otherToggle = null;
+        if (OTHER_TYPES[question.type]) {
+          otherToggle = el('label', { class: 'option-flag', title: '勾选后答卷人选择该项时可自行填写文字' },
+            el('input', { type: 'checkbox', checked: !!option.is_other, onchange: function () {
+              option.is_other = this.checked;
+              if (option.is_other && !toText(option.label).trim()) option.label = '其他（请填写）';
+              markDirty();
+              renderProperties();
+              renderCanvas();
+            } }),
+            el('span', { text: '其他' })
+          );
+        }
         var remove = el('button', { class: 'icon-button', type: 'button', text: '×', title: '删除选项' });
         remove.addEventListener('click', function () {
           question.options.splice(index, 1);
@@ -3097,17 +3120,43 @@
           renderProperties();
           renderCanvas();
         });
-        list.appendChild(el('div', { class: 'option-row' }, codeInput, labelInput, scoreInput, remove));
+        list.appendChild(el('div', { class: 'option-row' + (otherToggle ? ' option-row--other' : '') }, codeInput, labelInput, scoreInput, otherToggle, remove));
       });
       wrapper.appendChild(list);
+      var actions = el('div', { class: 'option-editor-actions' });
       var add = el('button', { class: 'button button--small', type: 'button', text: '+ 添加选项' });
       add.addEventListener('click', function () {
-        question.options.push({ code: nextOptionCode(question), label: '新选项', score: null });
+        question.options.push({
+          code: nextOptionCode(question),
+          label: '新选项',
+          score: null,
+          sort_order: question.options.length,
+          is_exclusive: false,
+          is_other: false
+        });
         markDirty();
         renderProperties();
         renderCanvas();
       });
-      wrapper.appendChild(add);
+      actions.appendChild(add);
+      if (OTHER_TYPES[question.type]) {
+        var addOther = el('button', { class: 'button button--small', type: 'button', text: '+ 添加其他选项' });
+        addOther.addEventListener('click', function () {
+          question.options.push({
+            code: nextOptionCode(question),
+            label: '其他（请填写）',
+            score: null,
+            sort_order: question.options.length,
+            is_exclusive: false,
+            is_other: true
+          });
+          markDirty();
+          renderProperties();
+          renderCanvas();
+        });
+        actions.appendChild(addOther);
+      }
+      wrapper.appendChild(actions);
       return wrapper;
     }
 
@@ -3130,7 +3179,7 @@
           var block = el('div', { class: 'preview-question' }, titleNode, descriptionNode);
           if (OPTION_TYPES[question.type]) {
             question.options.forEach(function (option) {
-              block.appendChild(el('div', { class: 'preview-option', text: option.code + '. ' + option.label }));
+              block.appendChild(el('div', { class: 'preview-option', text: option.code + '. ' + option.label + (option.is_other ? '（可填写）' : '') }));
             });
           }
           body.appendChild(block);
@@ -3623,8 +3672,15 @@
       };
       var labels = Array.isArray(options) ? options : [];
       if (OPTION_TYPES[type] && !labels.length) labels = ['选项一', '选项二', '选项三'];
-      labels.forEach(function (label) {
-        question.options.push({ code: nextOptionCode(question), label: toText(label), score: null });
+      labels.forEach(function (label, index) {
+        question.options.push({
+          code: nextOptionCode(question),
+          label: toText(label),
+          score: null,
+          sort_order: index,
+          is_exclusive: false,
+          is_other: false
+        });
       });
       if (type === 'rating') question.settings = { min: 1, max: 5, step: 1 };
       if (type === 'number') question.settings = { min: 0, max: 100 };

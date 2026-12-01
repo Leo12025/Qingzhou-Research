@@ -8,6 +8,8 @@ use app\exception\ApiException;
 
 final class AnswerValidator
 {
+    public const MAX_OTHER_TEXT_LENGTH = 200;
+
     public static function validate(
         array $snapshot,
         array $answers,
@@ -81,6 +83,14 @@ final class AnswerValidator
             $answerText = $prepared['answer_text'];
             if ($prepared['error'] !== null) {
                 $errors[$code][] = $prepared['error'];
+                continue;
+            }
+
+            $preparedOther = self::prepareOtherAnswer($question, $answerJson, $answerText);
+            $answerJson = $preparedOther['answer_json'];
+            $answerText = $preparedOther['answer_text'];
+            if ($preparedOther['error'] !== null) {
+                $errors[$code][] = $preparedOther['error'];
                 continue;
             }
 
@@ -199,6 +209,100 @@ final class AnswerValidator
         return ['answer_json' => $json, 'answer_text' => $plain, 'error' => null];
     }
 
+    /**
+     * @return array{answer_json: array, answer_text: ?string, error: ?string}
+     */
+    private static function prepareOtherAnswer(array $question, array $json, ?string $text): array
+    {
+        $type = (string) ($question['type'] ?? '');
+        $otherValues = in_array($type, ['single_choice', 'multiple_choice'], true)
+            ? self::optionValues($question, true)
+            : [];
+        if ($otherValues === []) {
+            unset($json['other_text']);
+            return ['answer_json' => $json, 'answer_text' => $text, 'error' => null];
+        }
+
+        $selected = self::selectedOptionValues($question, $json);
+        $hasOther = false;
+        foreach ($selected as $value) {
+            if (in_array(strtoupper(trim((string) $value)), $otherValues, true)) {
+                $hasOther = true;
+                break;
+            }
+        }
+        if (!$hasOther) {
+            unset($json['other_text']);
+            return ['answer_json' => $json, 'answer_text' => $text, 'error' => null];
+        }
+
+        $raw = $json['other_text'] ?? '';
+        if (!is_scalar($raw)) {
+            return ['answer_json' => $json, 'answer_text' => $text, 'error' => '其他项填写内容格式错误'];
+        }
+        $decoded = html_entity_decode((string) $raw, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $value = trim(strip_tags($decoded));
+        $normalized = preg_replace('/\s+/u', ' ', $value);
+        if (is_string($normalized)) {
+            $value = trim($normalized);
+        }
+        if ($value === '') {
+            return ['answer_json' => $json, 'answer_text' => $text, 'error' => '请填写其他项内容'];
+        }
+        if (self::textLength($value) > self::MAX_OTHER_TEXT_LENGTH) {
+            return ['answer_json' => $json, 'answer_text' => $text, 'error' => '其他项内容不能超过 200 字'];
+        }
+
+        $json['other_text'] = $value;
+        $suffix = '（填写：' . $value . '）';
+        $answerText = (string) ($text ?? '');
+        if (strpos($answerText, $suffix) === false) {
+            $answerText = trim($answerText . $suffix);
+        }
+
+        return ['answer_json' => $json, 'answer_text' => $answerText, 'error' => null];
+    }
+
+    private static function optionValues(array $question, bool $otherOnly = false): array
+    {
+        $values = [];
+        foreach ($question['options'] ?? [] as $option) {
+            if (!is_array($option) || ($otherOnly && empty($option['is_other']))) {
+                continue;
+            }
+            $code = strtoupper(trim((string) ($option['code'] ?? '')));
+            if ($code !== '') {
+                $values[$code] = true;
+            }
+            $id = trim((string) ($option['db_id'] ?? ''));
+            if ($id !== '' && $id !== '0') {
+                $values[$id] = true;
+            }
+        }
+
+        return array_keys($values);
+    }
+
+    private static function allowedOptionValues(array $question): array
+    {
+        return self::optionValues($question);
+    }
+
+    private static function selectedOptionValues(array $question, array $json): array
+    {
+        $type = (string) ($question['type'] ?? '');
+        if (in_array($type, ['single_choice', 'dropdown', 'image_choice'], true)) {
+            $value = $json['option_code'] ?? $json['option_id'] ?? '';
+            return $value === '' ? [] : [(string) $value];
+        }
+        if (in_array($type, ['multiple_choice', 'list', 'ranking', 'percentage'], true)) {
+            $values = $json['option_ids'] ?? $json['option_codes'] ?? [];
+            return is_array($values) ? array_values($values) : [];
+        }
+
+        return [];
+    }
+
     private static function isSensitiveQuestion(array $question): bool
     {
         return !empty($question['settings']['sensitive'])
@@ -306,22 +410,30 @@ final class AnswerValidator
     private static function checkType(array $question, array $json, ?string $text): ?string
     {
         $type = (string) ($question['type'] ?? 'text');
-        $options = $question['options'] ?? [];
-        $optionCodes = array_map(static fn($option) => strtoupper((string) ($option['code'] ?? '')), $options);
+        $allowed = self::allowedOptionValues($question);
 
         switch ($type) {
             case 'single_choice':
             case 'dropdown':
             case 'image_choice':
-                $selected = strtoupper((string) ($json['option_code'] ?? ''));
+                $selected = strtoupper(trim((string) ($json['option_code'] ?? '')));
                 if ($selected === '' && isset($json['option_id'])) {
-                    $selected = (string) $json['option_id'];
+                    $selected = strtoupper(trim((string) $json['option_id']));
                 }
-                return in_array($selected, $optionCodes, true) || in_array($selected, array_map('strval', array_column($options, 'db_id')), true)
-                    ? null
-                    : '请选择有效选项';
+                return in_array($selected, $allowed, true) ? null : '请选择有效选项';
 
             case 'multiple_choice':
+                $selected = $json['option_ids'] ?? $json['option_codes'] ?? [];
+                if (!is_array($selected)) {
+                    return '答案必须是数组';
+                }
+                foreach ($selected as $value) {
+                    if (!in_array(strtoupper(trim((string) $value)), $allowed, true)) {
+                        return '包含无效选项';
+                    }
+                }
+                return null;
+
             case 'list':
             case 'ranking':
             case 'percentage':

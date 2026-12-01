@@ -845,7 +845,7 @@
       settings: settings,
       options: Array.isArray(question.options) ? question.options.map(function (option) {
         var item = option && typeof option === 'object' ? option : {};
-        return { code: toText(item.code), label: toText(item.label), score: item.score };
+        return { code: toText(item.code), label: toText(item.label), score: item.score, is_other: !!item.is_other };
       }) : []
     };
   }
@@ -1350,12 +1350,41 @@
 
     if (SINGLE_TYPES[type]) {
       var list = el('div', { class: 'choice-list' });
+      var otherRow = null;
+      var selectedCode = '';
+      var syncOtherRow = function () {
+        if (!otherRow) return;
+        otherRow.style.display = selectedCode && isOtherOption(question, selectedCode) ? '' : 'none';
+      };
       question.options.forEach(function (option) {
         var input = el('input', { type: 'radio', name: 'q_' + code, value: option.code });
-        input.addEventListener('change', function () { handleChange(question, option.code, option.label); });
+        input.addEventListener('change', function () {
+          selectedCode = option.code;
+          syncOtherRow();
+          var field = otherRow ? otherRow.querySelector('[data-role="other-text"]') : null;
+          handleChange(question, option.code, option.label, field ? field.value : '');
+        });
         list.appendChild(el('label', { class: 'choice-item' }, input,
           el('span', {}, el('span', { class: 'choice-code', text: option.code + '.' }), el('span', { text: option.label || '选项' }))
         ));
+        if (option.is_other) {
+          otherRow = el('div', { class: 'other-input-row', style: { display: 'none' } },
+            el('input', {
+              class: 'input',
+              type: 'text',
+              maxlength: '200',
+              placeholder: '请填写其他内容',
+              'data-role': 'other-text'
+            })
+          );
+          var otherField = otherRow.querySelector('[data-role="other-text"]');
+          otherField.addEventListener('input', function () {
+            if (selectedCode && isOtherOption(question, selectedCode)) {
+              handleChange(question, selectedCode, optionLabel(question, selectedCode), otherField.value);
+            }
+          });
+          list.appendChild(otherRow);
+        }
       });
       if (!question.options.length) list.appendChild(el('div', { class: 'inline-error', text: '该题暂无可选项' }));
       host.appendChild(list);
@@ -1364,17 +1393,41 @@
 
     if (MULTI_TYPES[type]) {
       var multiList = el('div', { class: 'choice-list' });
+      var multiOtherRow = null;
+      var syncMultiOtherRow = function () {
+        if (!multiOtherRow) return;
+        var selected = collectChecked(multiList);
+        var hasOther = selected.some(function (code) { return isOtherOption(question, code); });
+        multiOtherRow.style.display = hasOther ? '' : 'none';
+      };
+      var submitMulti = function () {
+        var selected = collectChecked(multiList);
+        var labels = question.options.filter(function (item) { return selected.indexOf(item.code) !== -1; })
+          .map(function (item) { return item.label || item.code; });
+        var otherField = multiOtherRow ? multiOtherRow.querySelector('[data-role="other-text"]') : null;
+        handleChange(question, selected, labels.join('、'), otherField ? otherField.value : '');
+        syncMultiOtherRow();
+      };
       question.options.forEach(function (option) {
         var input = el('input', { type: 'checkbox', value: option.code });
-        input.addEventListener('change', function () {
-          var selected = collectChecked(multiList);
-          var labels = question.options.filter(function (item) { return selected.indexOf(item.code) !== -1; })
-            .map(function (item) { return item.label || item.code; });
-          handleChange(question, selected, labels.join('、'));
-        });
+        input.addEventListener('change', submitMulti);
         multiList.appendChild(el('label', { class: 'choice-item' }, input,
           el('span', {}, el('span', { class: 'choice-code', text: option.code + '.' }), el('span', { text: option.label || '选项' }))
         ));
+        if (option.is_other) {
+          multiOtherRow = el('div', { class: 'other-input-row', style: { display: 'none' } },
+            el('input', {
+              class: 'input',
+              type: 'text',
+              maxlength: '200',
+              placeholder: '请填写其他内容',
+              'data-role': 'other-text'
+            })
+          );
+          var multiOtherField = multiOtherRow.querySelector('[data-role="other-text"]');
+          multiOtherField.addEventListener('input', submitMulti);
+          multiList.appendChild(multiOtherRow);
+        }
       });
       if (!question.options.length) multiList.appendChild(el('div', { class: 'inline-error', text: '该题暂无可选项' }));
       host.appendChild(multiList);
@@ -1524,10 +1577,10 @@
       .map(function (input) { return normalizeCode(input.value); });
   }
 
-  function handleChange(question, rawValue, textValue) {
+  function handleChange(question, rawValue, textValue, otherText) {
     var code = normalizeCode(question.code);
     if (isEmptyValue(rawValue)) delete state.answers[code];
-    else state.answers[code] = buildAnswer(question, rawValue, textValue);
+    else state.answers[code] = buildAnswer(question, rawValue, textValue, otherText);
     clearQuestionError(code);
     persistLocal();
     updateProgress();
@@ -1541,18 +1594,28 @@
     return false;
   }
 
-  function buildAnswer(question, rawValue, textValue) {
+  function buildAnswer(question, rawValue, textValue, otherText) {
     var code = normalizeCode(question.code);
     var type = question.type;
     var json = {};
     var answerText = textValue === undefined || textValue === null ? '' : toText(textValue);
+    var other = toText(otherText).trim();
 
     if (SINGLE_TYPES[type]) {
       json.option_code = normalizeCode(rawValue);
       answerText = optionLabel(question, json.option_code);
+      if (other !== '' && isOtherOption(question, json.option_code)) {
+        json.other_text = other;
+        answerText += '（填写：' + other + '）';
+      }
     } else if (MULTI_TYPES[type]) {
       json.option_codes = (rawValue || []).map(normalizeCode);
       answerText = (rawValue || []).map(function (item) { return optionLabel(question, item); }).join('、');
+      var hasOther = json.option_codes.some(function (item) { return isOtherOption(question, item); });
+      if (other !== '' && hasOther) {
+        json.other_text = other;
+        answerText += '（填写：' + other + '）';
+      }
     } else if (NUMBER_TYPES[type]) {
       json.value = number(rawValue, 0);
       answerText = String(json.value);
@@ -1585,6 +1648,14 @@
     return found ? (found.label || found.code) : toText(code);
   }
 
+  function isOtherOption(question, code) {
+    var target = normalizeCode(code);
+    if (!target) return false;
+    return question.options.some(function (option) {
+      return !!option.is_other && normalizeCode(option.code) === target;
+    });
+  }
+
   function answerArray() {
     return Object.keys(state.answers).map(function (code) {
       var answer = state.answers[code] || {};
@@ -1604,6 +1675,14 @@
     if (question && question.type === 'rich_text') {
       var html = toText(json.text || json.html || '');
       return plainRichText(html) !== '' || /data-attachment-id/.test(html);
+    }
+    if (question && isOtherOption(question, json.option_code) && toText(json.other_text).trim() === '') {
+      return false;
+    }
+    if (question && Array.isArray(json.option_codes)
+      && json.option_codes.some(function (item) { return isOtherOption(question, item); })
+      && toText(json.other_text).trim() === '') {
+      return false;
     }
     var value = json.text !== undefined ? json.text
       : json.value !== undefined ? json.value
@@ -1691,21 +1770,31 @@
       if (!card) return;
       var json = answer.answer_json || {};
       var type = question.type;
+      var otherField = card.querySelector('[data-role="other-text"]');
 
       if (SINGLE_TYPES[type]) {
         var value = normalizeCode(json.option_code || json.option_id);
         Array.prototype.forEach.call(card.querySelectorAll('input[type="radio"]'), function (input) {
           input.checked = input.value === value;
         });
+        if (otherField) {
+          otherField.value = toText(json.other_text);
+          otherField.parentNode.style.display = value && isOtherOption(question, value) ? '' : 'none';
+        }
         var select = card.querySelector('select');
         if (select) select.value = value;
         return;
       }
       if (MULTI_TYPES[type]) {
-        var selected = json.option_codes || json.option_ids || [];
+        var selected = (json.option_codes || json.option_ids || []).map(normalizeCode);
         Array.prototype.forEach.call(card.querySelectorAll('input[type="checkbox"]'), function (input) {
           input.checked = selected.indexOf(normalizeCode(input.value)) !== -1;
         });
+        if (otherField) {
+          otherField.value = toText(json.other_text);
+          var hasOther = selected.some(function (item) { return isOtherOption(question, item); });
+          otherField.parentNode.style.display = hasOther ? '' : 'none';
+        }
         return;
       }
       if (type === 'true_false') {
