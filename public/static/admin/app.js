@@ -1079,12 +1079,14 @@
       sidebar.appendChild(el('div', { class: 'sidebar-group-label', text: group.label }));
       var nav = el('nav', { class: 'side-nav' });
       group.items.forEach(function (item) {
+        var advancedBadge = (item.key === 'wecom' || item.key === 'grading' || item.key === 'insights')
+          ? el('span', { class: 'badge badge--advanced', text: '高级' }) : null;
         var link = el('button', {
           type: 'button',
           class: 'side-link' + (route.key === item.key ? ' is-active' : ''),
           style: { display: (item.key === 'tenant' && !showTenantNav) || ((item.key === 'wecom' || item.key === 'grading' || item.key === 'insights') && !showAdvancedNav) ? 'none' : '' },
           onclick: function () { navigate(item.hash); }
-        }, el('span', { class: 'dot' }), el('span', { text: item.label }));
+        }, el('span', { class: 'dot' }), el('span', { class: 'side-link-label', text: item.label }), advancedBadge);
         if (item.key === 'tenant') state.tenantNavButton = link;
         if (item.key === 'wecom') state.wecomNavButton = link;
         if (item.key === 'grading') state.gradingNavButton = link;
@@ -2069,6 +2071,7 @@
       grid.className = 'editor-grid' + (page === 'questions' ? '' : ' is-hidden');
       settingsPage.className = 'editor-settings-page' + (page === 'settings' ? '' : ' is-hidden');
       stylePage.className = 'editor-settings-page' + (page === 'style' ? '' : ' is-hidden');
+      if (page === 'questions') renderProperties();
       if (page === 'settings') renderSettingsPage();
       if (page === 'style') renderStylePage();
     }
@@ -2492,7 +2495,7 @@
       clear(right);
       var question = findQuestion(editor.selectedCode);
       if (!question) {
-        renderSurveyProperties();
+        right.appendChild(el('p', { class: 'panel-note', text: '请选择题目编辑属性；问卷级配置请使用上方独立页签。' }));
         return;
       }
       right.appendChild(el('h3', { class: 'panel-heading', text: '题目属性' }));
@@ -5792,12 +5795,15 @@
         { key: 'advanced', label: '高级功能' },
         { key: 'members', label: '成员管理' }
       ].forEach(function (item) {
-        tabsHost.appendChild(el('button', {
+        var button = el('button', {
           class: 'button button--small' + (activeTab === item.key ? ' button--primary' : ''),
           type: 'button',
-          text: item.label,
           onclick: function () { activeTab = item.key; load(); }
-        }));
+        }, el('span', { text: item.label }));
+        if (item.key === 'advanced') {
+          button.appendChild(el('span', { class: 'badge badge--advanced', text: '高级' }));
+        }
+        tabsHost.appendChild(button);
       });
     }
 
@@ -6048,7 +6054,10 @@
 
     function renderAdvanced(items, reload) {
       var card = el('div', { class: 'card' });
-      card.appendChild(el('div', { class: 'card-head' }, el('h3', { text: '高级功能' })));
+      card.appendChild(el('div', { class: 'card-head' },
+        el('h3', { text: '高级功能' }),
+        el('span', { class: 'badge badge--advanced', text: '高级' })
+      ));
       card.appendChild(el('div', { class: 'card-body' },
         el('p', { class: 'card-subtitle', text: '高级团队可使用企微投放与考试模式。勾选后团队管理员才可在团队中心配置；企微回调地址固定并自动拼接团队 ID。' })
       ));
