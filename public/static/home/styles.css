@@ -161,6 +161,20 @@ svg { display: block; }
 .feature-card li { position: relative; padding-left: 18px; margin-top: 8px; color: #475467; font-size: 13px; }
 .feature-card li::before { content: ""; position: absolute; left: 2px; top: 9px; width: 6px; height: 6px; border-radius: 50%; background: #b4c6ff; }
 
+.compare-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; align-items: stretch; }
+.compare-card { position: relative; padding: 30px 28px; border: 1px solid var(--line); border-radius: 20px; background: #fff; }
+.compare-card--advanced { border-color: #bfd0ff; box-shadow: 0 20px 48px rgba(37, 99, 235, .12); background: linear-gradient(180deg, #fbfcff, #fff); }
+.compare-tag { margin: 0 0 8px; color: var(--brand); font-size: 13px; font-weight: 750; letter-spacing: .08em; }
+.compare-badge { position: absolute; top: 24px; right: 24px; padding: 6px 12px; border-radius: 999px; background: var(--brand); color: #fff; font-size: 12px; font-weight: 700; }
+.compare-card h3 { margin: 0 0 22px; font-size: 20px; }
+.compare-list { margin: 0; padding: 0; list-style: none; }
+.compare-list li { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; border-top: 1px solid var(--line); color: #475467; font-size: 14px; }
+.compare-list li:first-child { border-top: 0; }
+.compare-yes, .compare-no { flex: 0 0 auto; font-size: 12px; font-weight: 750; }
+.compare-yes { color: #079455; }
+.compare-no { color: #98a2b3; }
+.compare-note { margin: 18px 0 0; color: var(--muted); font-size: 13px; text-align: center; }
+
 .steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; margin: 0; padding: 0; list-style: none; counter-reset: step; }
 .step { position: relative; padding: 28px 22px; border-radius: var(--radius); background: #fff; border: 1px solid var(--line); }
 .step:not(:last-child)::after { content: "→"; position: absolute; right: -18px; top: 44px; z-index: 2; color: #b8c4dd; font-size: 18px; }
@@ -215,7 +229,9 @@ svg { display: block; }
   .section { padding-block: 64px; }
   .section-head { display: block; margin-bottom: 28px; }
   .section-desc { margin-top: 14px; }
-  .feature-grid, .steps, .role-grid { grid-template-columns: 1fr; }
+  .feature-grid, .steps, .role-grid, .compare-grid { grid-template-columns: 1fr; }
+  .compare-card { padding: 26px 22px; }
+  .compare-badge { top: 20px; right: 20px; }
   .float-card--top { right: 0; }
   .float-card--bottom { left: 0; }
   .cta { flex-direction: column; align-items: flex-start; padding: 34px 28px; margin-bottom: 64px; }

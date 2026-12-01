@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="轻舟调研——一个工作台完成问卷、表单、考试与投票的设计、发布、回收和分析。">
   <title>轻舟调研 · 问卷 / 表单 / 考试 / 投票一体化平台</title>
-  <link rel="stylesheet" href="/static/home/styles.css">
+  <link rel="stylesheet" href="/static/home/styles.css?v=1">
 </head>
 <body>
   <div class="page-glow page-glow--one" aria-hidden="true"></div>
@@ -24,6 +24,7 @@
       </button>
       <nav class="site-nav" id="siteNav" aria-label="主导航">
         <a href="#capabilities">核心能力</a>
+        <a href="#plans">团队版本</a>
         <a href="#workflow">使用流程</a>
         <a href="#roles">适用角色</a>
         <a href="/admin">管理端</a>
@@ -141,6 +142,44 @@
       </div>
     </section>
 
+    <section class="section section--soft reveal" id="plans">
+      <div class="shell">
+        <div class="section-head">
+          <div>
+            <p class="section-kicker">团队版本</p>
+            <h2>普通团队与高级团队，能力一目了然</h2>
+          </div>
+          <p class="section-desc">问卷、表单与投票开箱即用；考试模式与企微投放作为高级功能，由平台管理员按团队开通。</p>
+        </div>
+        <div class="compare-grid">
+          <article class="compare-card">
+            <p class="compare-tag">普通团队</p>
+            <h3>适合日常调研与表单收集</h3>
+            <ul class="compare-list">
+              <li><span>问卷、表单、投票与查询模式</span><b class="compare-yes">包含</b></li>
+              <li><span>题型、逻辑跳转、审批与版本</span><b class="compare-yes">包含</b></li>
+              <li><span>统计、筛选、导出与短链分享</span><b class="compare-yes">包含</b></li>
+              <li><span>在线考试模式与自动判分</span><b class="compare-no">未开通</b></li>
+              <li><span>企微投放与固定团队回调</span><b class="compare-no">未开通</b></li>
+            </ul>
+          </article>
+          <article class="compare-card compare-card--advanced">
+            <span class="compare-badge">高级功能</span>
+            <p class="compare-tag">高级团队</p>
+            <h3>适合培训考核与企业内协同投放</h3>
+            <ul class="compare-list">
+              <li><span>普通团队全部能力</span><b class="compare-yes">包含</b></li>
+              <li><span>在线考试、限时、随机题序与防作弊</span><b class="compare-yes">包含</b></li>
+              <li><span>自动判分、人工阅卷与成绩释放</span><b class="compare-yes">包含</b></li>
+              <li><span>企微通讯录、消息投放与通知</span><b class="compare-yes">包含</b></li>
+              <li><span>固定回调地址自动携带团队 ID</span><b class="compare-yes">包含</b></li>
+            </ul>
+          </article>
+        </div>
+        <p class="compare-note">高级功能由平台管理员在租户中心 → 高级功能中按团队开通；开通后团队管理员即可在团队中心使用。</p>
+      </div>
+    </section>
+
     <section class="section section--soft reveal" id="workflow">
       <div class="shell">
         <div class="section-head">
@@ -228,6 +267,6 @@
     </div>
   </footer>
 
-  <script src="/static/home/app.js"></script>
+  <script src="/static/home/app.js?v=1"></script>
 </body>
 </html>
