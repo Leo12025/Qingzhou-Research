@@ -39,9 +39,49 @@ final class AuthService
 
         $exists = Db::table('users')->where('username', $username)->find();
         if ($exists !== null) {
-            throw ApiException::validation('用户名已存在', [
-                'username' => ['该用户名已被占用'],
-            ]);
+            if ($tokenRow === null || $inviteTeamId <= 0) {
+                throw ApiException::validation('用户名已存在', [
+                    'username' => ['该用户名已被占用'],
+                ]);
+            }
+            if ((int) ($exists['status'] ?? 0) !== 1) {
+                throw ApiException::authForbidden();
+            }
+            if (!password_verify($password, (string) ($exists['password_hash'] ?? ''))) {
+                throw ApiException::validation('用户名或密码错误', [
+                    'password' => ['已注册用户请填写当前密码'],
+                ]);
+            }
+
+            $existingId = (int) $exists['id'];
+            $now = date('Y-m-d H:i:s');
+            $membership = Db::table('team_members')
+                ->where('team_id', $inviteTeamId)
+                ->where('user_id', $existingId)
+                ->find();
+            if ($membership !== null) {
+                return self::authPayload($existingId, $inviteTeamId, $username, $now);
+            }
+
+            Db::startTrans();
+            try {
+                Db::table('team_members')->insert([
+                    'team_id' => $inviteTeamId,
+                    'user_id' => $existingId,
+                    'role' => RegistrationTokenService::INVITE_ROLE,
+                    'created_at' => $now,
+                ]);
+                RegistrationTokenService::consume((int) $tokenRow['id']);
+                Db::commit();
+            } catch (ApiException $exception) {
+                Db::rollback();
+                throw $exception;
+            } catch (Throwable $exception) {
+                Db::rollback();
+                throw ApiException::validation('加入团队失败，请稍后重试', [], $exception);
+            }
+
+            return self::authPayload($existingId, $inviteTeamId, $username, $now);
         }
 
         $realName = trim((string) ($payload['real_name'] ?? ''));

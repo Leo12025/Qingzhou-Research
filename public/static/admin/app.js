@@ -1257,7 +1257,12 @@
       var errorNode = el('div', { class: 'form-error' });
       var form = el('form', { class: 'auth-form' });
       var username = el('input', { class: 'input', type: 'text', autocomplete: 'username', placeholder: '请输入用户名' });
-      var password = el('input', { class: 'input', type: 'password', autocomplete: mode === 'login' ? 'current-password' : 'new-password', placeholder: '请输入密码' });
+      var password = el('input', {
+        class: 'input',
+        type: 'password',
+        autocomplete: mode === 'login' || (mode === 'register' && tokenValue !== '') ? 'current-password' : 'new-password',
+        placeholder: mode === 'register' && tokenValue !== '' ? '已注册用户请输入当前密码' : '请输入密码'
+      });
       var registrationToken = null;
       form.appendChild(el('div', { class: 'field' }, el('label', { text: '用户名' }), username));
       if (mode === 'register') {
@@ -1288,7 +1293,8 @@
       form.appendChild(el('div', { class: 'field' }, el('label', { text: '密码' }), password));
       form.appendChild(errorNode);
 
-      var submit = el('button', { class: 'button button--primary button--block', type: 'submit', text: mode === 'login' ? '登录' : '注册并进入' });
+      var submitText = mode === 'login' ? '登录' : (tokenValue !== '' ? '加入团队' : '注册并进入');
+      var submit = el('button', { class: 'button button--primary button--block', type: 'submit', text: submitText });
       form.appendChild(submit);
       form.addEventListener('submit', function (event) {
         event.preventDefault();
@@ -1320,14 +1326,14 @@
         }).catch(function (error) {
           showError(error, errorNode);
           submit.disabled = false;
-          submit.textContent = mode === 'login' ? '登录' : '注册并进入';
+          submit.textContent = submitText;
         });
       });
       formHost.appendChild(form);
     }
 
     card.appendChild(el('h2', { text: '欢迎使用管理端' }));
-    card.appendChild(el('p', { class: 'auth-desc', text: '登录或注册团队后即可创建、发布和分析问卷。' }));
+    card.appendChild(el('p', { class: 'auth-desc', text: '登录或注册团队后即可创建、发布和分析问卷；已注册用户可凭注册码/链接和当前密码加入已有团队。' }));
     card.appendChild(tabs);
     card.appendChild(formHost);
     card.appendChild(el('div', { class: 'auth-foot', text: '本平台仅用于内部调研与数据收集' }));
