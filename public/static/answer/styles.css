@@ -161,6 +161,10 @@ a { color: var(--brand); }
 .score-box strong { display: block; color: var(--brand-dark); font-size: 34px; }
 .score-box span { color: var(--muted); font-size: 12px; }
 .success-actions { display: grid; gap: 10px; }
+.success-home-link { justify-self: center; padding: 6px 10px; color: var(--muted); font-size: 12px; text-decoration: underline; text-underline-offset: 3px; }
+.success-home-link:hover { color: var(--brand); }
+.success-redirect { display: grid; gap: 6px; margin: 0 0 18px; padding: 10px 12px; border-radius: 10px; background: var(--brand-soft); color: var(--brand-dark); font-size: 12px; }
+.success-redirect-now { justify-self: center; border: 0; background: transparent; color: var(--brand); font-size: 12px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 18px; border: 1px solid var(--line); border-radius: 11px; background: #fff; color: var(--ink); font-weight: 650; }
 
 /* 考试结果 */

@@ -6286,10 +6286,10 @@
           api('/api/v1/tenant/teams/' + item.id, {
             method: 'PUT',
             body: { name: item.name, advanced_enabled: enabled }
-          }).then(function () {
+          }).then(function (data) {
             if (state.team && String(state.team.id) === String(item.id)) {
-              state.team.advanced_enabled = enabled;
-              state.team.wecom_enabled = enabled;
+              state.team.advanced_enabled = !!(data && data.advanced_enabled);
+              state.team.wecom_enabled = !!(data && data.wecom_enabled);
               syncAdvancedNav();
             }
             toast(enabled ? '高级功能已开通' : '高级功能已关闭', 'success');

@@ -237,10 +237,12 @@ final class TenantService
             throw ApiException::validation('团队所有者不存在', ['owner_id' => ['请选择已启用的用户']]);
         }
 
-        $wecomEnabled = self::boolOption($payload, 'wecom_enabled', false) ? 1 : 0;
         $advancedEnabled = self::boolOption($payload, 'advanced_enabled', false) ? 1 : 0;
-        if ($wecomEnabled === 1) {
+        $wecomEnabled = self::boolOption($payload, 'wecom_enabled', false) ? 1 : 0;
+        // 租户中心只有一个高级团队开关，勾选后企微投放必须同时可用。
+        if ($advancedEnabled === 1 || $wecomEnabled === 1) {
             $advancedEnabled = 1;
+            $wecomEnabled = 1;
         }
         $now = date('Y-m-d H:i:s');
         Db::startTrans();
@@ -300,6 +302,10 @@ final class TenantService
             $wecomEnabled = array_key_exists('wecom_enabled', $payload)
                 ? (self::boolOption($payload, 'wecom_enabled', false) ? 1 : 0)
                 : (int) ($current['wecom_enabled'] ?? 0);
+            // 租户中心的单一高级开关需要同时驱动企微开关；单独关闭企微则保留其他高级能力。
+            if (array_key_exists('advanced_enabled', $payload)) {
+                $wecomEnabled = $advancedEnabled;
+            }
             if ($wecomEnabled === 1) {
                 $advancedEnabled = 1;
             }
