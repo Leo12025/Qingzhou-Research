@@ -1419,6 +1419,93 @@
       return;
     }
 
+    if (type === 'ranking') {
+      var rankingList = el('div', { class: 'ranking-list', 'data-role': 'ranking-list' });
+      var rankingRows = function () {
+        return Array.prototype.slice.call(rankingList.querySelectorAll('.ranking-row'));
+      };
+      var submitRanking = function () {
+        var rows = rankingRows();
+        rows.forEach(function (row, index) {
+          var indexNode = row.querySelector('.ranking-index');
+          if (indexNode) indexNode.textContent = String(index + 1);
+          var upButton = row.querySelector('[data-role="ranking-up"]');
+          var downButton = row.querySelector('[data-role="ranking-down"]');
+          if (upButton) upButton.disabled = index === 0;
+          if (downButton) downButton.disabled = index === rows.length - 1;
+        });
+        var ordered = rows.map(function (row) { return row.getAttribute('data-option-code'); });
+        var labels = ordered.map(function (code) { return optionLabel(question, code); });
+        var otherField = rankingList.querySelector('[data-role="other-text"]');
+        handleChange(question, ordered, labels.join(' → '), otherField ? otherField.value : '');
+      };
+      var moveRankingRow = function (row, target) {
+        if (!row || !target || row === target) return false;
+        var rows = rankingRows();
+        if (rows.indexOf(row) < 0 || rows.indexOf(target) < 0) return false;
+        if (rows.indexOf(row) < rows.indexOf(target)) rankingList.insertBefore(row, target.nextSibling);
+        else rankingList.insertBefore(row, target);
+        return true;
+      };
+      var rankingOtherField = null;
+      question.options.forEach(function (option, index) {
+        var row = el('div', { class: 'ranking-row', draggable: 'true', 'data-option-code': option.code });
+        var upButton = el('button', {
+          class: 'ranking-move', type: 'button', title: '上移', 'aria-label': '上移', text: '↑',
+          'data-role': 'ranking-up', disabled: index === 0
+        });
+        var downButton = el('button', {
+          class: 'ranking-move', type: 'button', title: '下移', 'aria-label': '下移', text: '↓',
+          'data-role': 'ranking-down', disabled: index === question.options.length - 1
+        });
+        upButton.addEventListener('click', function () {
+          if (moveRankingRow(row, row.previousElementSibling)) submitRanking();
+        });
+        downButton.addEventListener('click', function () {
+          if (moveRankingRow(row, row.nextElementSibling)) submitRanking();
+        });
+        row.addEventListener('dragstart', function (event) {
+          row.classList.add('is-dragging');
+          if (event.dataTransfer) {
+            event.dataTransfer.effectAllowed = 'move';
+            event.dataTransfer.setData('text/plain', option.code);
+          }
+        });
+        row.addEventListener('dragend', function () {
+          row.classList.remove('is-dragging');
+          rankingRows().forEach(function (item) { item.classList.remove('is-dragover'); });
+        });
+        row.addEventListener('dragover', function (event) {
+          event.preventDefault();
+          if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+          row.classList.add('is-dragover');
+        });
+        row.addEventListener('dragleave', function () { row.classList.remove('is-dragover'); });
+        row.addEventListener('drop', function (event) {
+          event.preventDefault();
+          row.classList.remove('is-dragover');
+          var dragged = rankingList.querySelector('.ranking-row.is-dragging');
+          if (dragged && moveRankingRow(dragged, row)) submitRanking();
+        });
+        row.appendChild(el('span', { class: 'ranking-index', text: String(index + 1) }));
+        row.appendChild(el('span', { class: 'ranking-label', text: option.label || option.code }));
+        row.appendChild(el('span', { class: 'ranking-actions' }, upButton, downButton));
+        rankingList.appendChild(row);
+        if (option.is_other) {
+          rankingOtherField = el('input', {
+            class: 'input', type: 'text', maxlength: '200',
+            placeholder: '请填写其他内容', 'data-role': 'other-text'
+          });
+          rankingOtherField.addEventListener('focus', function () { clearQuestionError(code); });
+          rankingOtherField.addEventListener('input', submitRanking);
+        }
+      });
+      if (rankingOtherField) rankingList.appendChild(el('div', { class: 'ranking-other' }, rankingOtherField));
+      if (!question.options.length) rankingList.appendChild(el('div', { class: 'inline-error', text: '该题暂无可选项' }));
+      host.appendChild(rankingList);
+      return;
+    }
+
     if (MULTI_TYPES[type]) {
       var multiList = el('div', { class: 'choice-list' });
       var multiOtherRow = null;
@@ -1639,7 +1726,8 @@
       }
     } else if (MULTI_TYPES[type]) {
       json.option_codes = (rawValue || []).map(normalizeCode);
-      answerText = (rawValue || []).map(function (item) { return optionLabel(question, item); }).join('、');
+      answerText = (rawValue || []).map(function (item) { return optionLabel(question, item); })
+        .join(type === 'ranking' ? ' → ' : '、');
       var hasOther = json.option_codes.some(function (item) { return isOtherOption(question, item); });
       if (other !== '' && hasOther) {
         json.other_text = other;
@@ -1817,6 +1905,37 @@
         }
         var select = card.querySelector('select');
         if (select) select.value = value;
+        return;
+      }
+      if (type === 'ranking') {
+        var rankingList = card.querySelector('[data-role="ranking-list"]');
+        if (rankingList) {
+          var orderedCodes = (json.option_codes || json.option_ids || []).map(normalizeCode);
+          var rowsById = {};
+          var rows = Array.prototype.slice.call(rankingList.querySelectorAll('.ranking-row'));
+          var otherRow = rankingList.querySelector('.ranking-other');
+          var placeRow = function (row) { rankingList.insertBefore(row, otherRow); };
+          rows.forEach(function (row) { rowsById[normalizeCode(row.getAttribute('data-option-code'))] = row; });
+          var used = {};
+          orderedCodes.forEach(function (code) {
+            if (rowsById[code] && !used[code]) {
+              placeRow(rowsById[code]);
+              used[code] = 1;
+            }
+          });
+          rows.forEach(function (row) {
+            if (!used[normalizeCode(row.getAttribute('data-option-code'))]) placeRow(row);
+          });
+          Array.prototype.forEach.call(rankingList.querySelectorAll('.ranking-row'), function (row, index) {
+            var indexNode = row.querySelector('.ranking-index');
+            if (indexNode) indexNode.textContent = String(index + 1);
+            var upButton = row.querySelector('[data-role="ranking-up"]');
+            var downButton = row.querySelector('[data-role="ranking-down"]');
+            if (upButton) upButton.disabled = index === 0;
+            if (downButton) downButton.disabled = index === rankingList.querySelectorAll('.ranking-row').length - 1;
+          });
+        }
+        if (otherField) otherField.value = toText(json.other_text);
         return;
       }
       if (MULTI_TYPES[type]) {
