@@ -45,7 +45,8 @@
     cheatCount: 0,
     cheatNode: null,
     countdownNode: null,
-    submitLabel: '提交答卷'
+    submitLabel: '提交答卷',
+    redirectTimer: null
   };
 
   function toText(value) {
@@ -2017,8 +2018,45 @@
     renderSuccess(result);
   }
 
+  function clearAutoRedirect() {
+    if (state.redirectTimer !== null) {
+      window.clearTimeout(state.redirectTimer);
+      state.redirectTimer = null;
+    }
+  }
+
+  function safeRedirectUrl(value) {
+    var text = toText(value).trim();
+    if (!text) return '';
+    try {
+      var url = new URL(text, window.location.href);
+      return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : '';
+    } catch (error) {
+      return '';
+    }
+  }
+
+  function buildRedirectNotice(settings) {
+    var target = safeRedirectUrl(settings && settings.redirect_url);
+    if (!target) return null;
+    var now = el('button', { class: 'success-redirect-now', type: 'button', text: '立即前往' });
+    now.addEventListener('click', function () {
+      clearAutoRedirect();
+      window.location.assign(target);
+    });
+    state.redirectTimer = window.setTimeout(function () {
+      state.redirectTimer = null;
+      window.location.assign(target);
+    }, 3000);
+    return el('div', { class: 'success-redirect' },
+      el('span', { text: '3 秒后自动前往后续页面。' }),
+      now
+    );
+  }
+
   function renderSuccess(result) {
     clearExamTimer();
+    clearAutoRedirect();
     var exam = result.exam && typeof result.exam === 'object' ? result.exam : null;
     if (exam) {
       renderExamSuccess(result, exam);
@@ -2038,7 +2076,9 @@
     if (result.submitted_at) children.push(el('p', { text: '提交时间：' + toText(result.submitted_at) }));
     var settings = state.settings || {};
     if (settings.success_text) children.push(renderSafeRich(el('div', { class: 'success-rich' }), settings.success_text));
-    var home = el('a', { class: 'button button--primary', href: '/', text: '返回首页' });
+    var redirectNotice = buildRedirectNotice(settings);
+    if (redirectNotice) children.push(redirectNotice);
+    var home = el('a', { class: 'success-home-link', href: '/', text: '返回首页' });
     children.push(el('div', { class: 'success-actions' }, home));
     clear(app);
     app.appendChild(el('div', { class: 'success-card' }, children));
@@ -2135,7 +2175,9 @@
 
     var settings = state.settings || {};
     if (settings.success_text) children.push(renderSafeRich(el('div', { class: 'success-rich' }), settings.success_text));
-    children.push(el('div', { class: 'success-actions' }, el('a', { class: 'button button--primary', href: '/', text: '返回首页' })));
+    var redirectNotice = buildRedirectNotice(settings);
+    if (redirectNotice) children.push(redirectNotice);
+    children.push(el('div', { class: 'success-actions' }, el('a', { class: 'success-home-link', href: '/', text: '返回首页' })));
     clear(app);
     app.appendChild(el('div', { class: 'success-card exam-success-card' }, children));
   }
