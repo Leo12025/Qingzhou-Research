@@ -5548,7 +5548,7 @@
         table.appendChild(tbody);
         var listCard = el('section', { class: 'card' },
           el('div', { class: 'card-head' }, el('h2', { class: 'card-title', text: '消息任务' })),
-          el('div', messages.length ? el('div', { class: 'table-wrap', style: { border: '0' } }, table) : el('div', { class: 'empty', text: '暂无消息任务' }))
+          el('div', {}, messages.length ? el('div', { class: 'table-wrap', style: { border: '0' } }, table) : el('div', { class: 'empty', text: '暂无消息任务' }))
         );
         host.appendChild(listCard);
       }).catch(function (error) {
@@ -5695,7 +5695,7 @@
         table.appendChild(tbody);
         host.appendChild(el('section', { class: 'card' },
           el('div', { class: 'card-head' }, el('h2', { class: 'card-title', text: '链上区块' })),
-          el('div', blocks.length ? el('div', { class: 'table-wrap', style: { border: '0' } }, table) : el('div', { class: 'empty', text: '暂无区块，发布问卷或提交答卷后自动生成' }))
+          el('div', {}, blocks.length ? el('div', { class: 'table-wrap', style: { border: '0' } }, table) : el('div', { class: 'empty', text: '暂无区块，发布问卷或提交答卷后自动生成' }))
         ));
       }).catch(function (error) {
         if (serial !== state.routeSerial) return;
@@ -5772,7 +5772,7 @@
         taskTable.appendChild(tbody);
         host.appendChild(el('section', { class: 'card' },
           el('div', { class: 'card-head' }, el('h2', { class: 'card-title', text: '分析任务' })),
-          el('div', tasks.length ? el('div', { class: 'table-wrap', style: { border: '0' } }, taskTable) : el('div', { class: 'empty', text: '暂无分析任务' }))
+          el('div', {}, tasks.length ? el('div', { class: 'table-wrap', style: { border: '0' } }, taskTable) : el('div', { class: 'empty', text: '暂无分析任务' }))
         ));
 
         var reportCard = el('section', { class: 'card' },
