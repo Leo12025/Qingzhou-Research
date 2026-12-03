@@ -206,6 +206,9 @@ tr:last-child td { border-bottom: 0; }
 .cell-title strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cell-title small { display: block; margin-top: 3px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cell-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.response-row { cursor: pointer; }
+.response-row:hover td { background: #fafcff; }
+.response-answer-value { padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fbfcfe; color: var(--ink); font-size: 13px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
 .muted { color: var(--muted); }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
 .pagination { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 14px; color: var(--muted); font-size: 12px; }

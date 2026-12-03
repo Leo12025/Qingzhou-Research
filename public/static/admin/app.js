@@ -4277,6 +4277,61 @@
     });
   }
 
+  function answerValueText(answer) {
+    var value = answer && answer.answer_text;
+    if (value !== undefined && value !== null && value !== '') return toText(value);
+    var json = answer && answer.answer_json;
+    if (typeof json === 'string') {
+      try { json = JSON.parse(json); } catch (error) { json = {}; }
+    }
+    if (json && typeof json === 'object') {
+      if (json.text !== undefined) return toText(json.text);
+      if (json.plain !== undefined) return toText(json.plain);
+      if (json.option_code !== undefined) return toText(json.option_code);
+      if (Array.isArray(json.option_codes)) return json.option_codes.map(toText).join('、');
+      if (Array.isArray(json.rows)) return JSON.stringify(json.rows);
+      if (Array.isArray(json.items)) return JSON.stringify(json.items);
+      if (Array.isArray(json.attachment_ids)) return json.attachment_ids.map(toText).join('、');
+      if (Array.isArray(json.files)) return JSON.stringify(json.files);
+    }
+    return '—';
+  }
+
+  function openResponseDetail(item) {
+    var answers = Array.isArray(item && item.answers) ? item.answers : [];
+    var body = el('div', { class: 'modal-form' });
+    var meta = [
+      '答卷 #' + (item.id || item.record_id || '—'),
+      '状态：' + toText(item.status || 'valid'),
+      '提交时间：' + formatDate(item.submitted_at || item.created_at)
+    ];
+    if (number(item.duration_sec, 0) > 0) meta.push('用时：' + number(item.duration_sec, 0) + ' 秒');
+    if (responseHasExamInfo(item)) {
+      meta.push('成绩：' + responseScoreText(item));
+      meta.push('阅卷：' + responseGradingText(item));
+    }
+    body.appendChild(el('p', { class: 'muted', text: meta.join(' · ') }));
+    if (!answers.length) {
+      body.appendChild(el('div', { class: 'empty', text: '该答卷没有答案记录' }));
+    } else {
+      answers.forEach(function (answer) {
+        var label = toText(answer.title || answer.question_code || '题目');
+        var code = toText(answer.question_code);
+        if (code && label !== code) label = code + ' · ' + label;
+        body.appendChild(el('div', { class: 'field' },
+          el('label', { text: label }),
+          el('div', { class: 'response-answer-value', text: answerValueText(answer) })
+        ));
+      });
+    }
+    openModal({
+      title: '答卷明细',
+      wide: true,
+      body: body,
+      actions: [{ label: '关闭', onClick: function (close) { close(); } }]
+    });
+  }
+
   function renderResponses(id, data, serial) {
     var host = el('div');
     var tableWrap = el('div', { class: 'table-wrap', style: { margin: '16px', border: '0' } });
@@ -4294,9 +4349,10 @@
     }
     headerCells.push(el('th', { text: '状态' }));
     headerCells.push(el('th', { text: '提交时间' }));
+    headerCells.push(el('th', { text: '操作' }));
     table.appendChild(el('thead', {}, el('tr', {}, headerCells)));
     if (!items.length) {
-      tbody.appendChild(el('tr', {}, el('td', { colspan: hasExamInfo ? '6' : '4' }, el('div', { class: 'empty', text: '暂无答卷明细' }))));
+      tbody.appendChild(el('tr', {}, el('td', { colspan: hasExamInfo ? '7' : '5' }, el('div', { class: 'empty', text: '暂无答卷明细' }))));
     }
     items.forEach(function (item) {
       var cells = [
@@ -4309,7 +4365,17 @@
       }
       cells.push(el('td', { text: item.status || 'valid' }));
       cells.push(el('td', { class: 'muted', text: formatDate(item.submitted_at || item.created_at) }));
-      tbody.appendChild(el('tr', {}, cells));
+      var detailButton = el('button', {
+        class: 'button button--small button--ghost', type: 'button', text: '查看'
+      });
+      detailButton.addEventListener('click', function (event) {
+        if (event && event.stopPropagation) event.stopPropagation();
+        openResponseDetail(item);
+      });
+      cells.push(el('td', {}, detailButton));
+      var row = el('tr', { class: 'response-row', title: '点击查看该答卷明细' }, cells);
+      row.addEventListener('click', function () { openResponseDetail(item); });
+      tbody.appendChild(row);
     });
     table.appendChild(tbody);
     tableWrap.appendChild(table);
