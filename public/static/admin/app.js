@@ -975,7 +975,7 @@
   }
 
   function brandMark() {
-    return el('span', { class: 'brand-mark', text: '舟' });
+    return el('span', { class: 'brand-mark' }, el('img', { src: '/static/brand/logo-mark.svg', alt: '' }));
   }
 
   function navigate(hash) {

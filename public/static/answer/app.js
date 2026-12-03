@@ -1024,7 +1024,7 @@
     if (toText(theme.logo_url)) {
       brand.appendChild(el('img', { class: 'hero-logo', src: toText(theme.logo_url), alt: '问卷 Logo' }));
     } else {
-      brand.appendChild(el('span', { class: 'hero-brand-mark', text: '舟' }));
+      brand.appendChild(el('span', { class: 'hero-brand-mark' }, el('img', { src: '/static/brand/logo-mark.svg', alt: '' })));
     }
     brand.appendChild(el('span', { text: toText(theme.header_text) || '轻舟调研' }));
     var header = el('div', { class: 'hero-card' },

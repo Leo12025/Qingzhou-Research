@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="12 20 136 136" role="img" aria-label="轻舟调研图标">
+  <title>轻舟调研图标</title>
+  <path d="M27 92 L80 32 L133 92 Z" fill="#2563EB"/>
+  <path d="M80 32 L80 92" fill="none" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="3" stroke-linecap="round"/>
+  <path d="M27 92 H133 L112 124 H48 Z" fill="#16325C"/>
+  <path d="M22 141 C42 135 60 147 80 141 S118 147 138 141" fill="none" stroke="#0F9F8F" stroke-width="5" stroke-linecap="round"/>
+</svg>

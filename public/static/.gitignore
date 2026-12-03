@@ -5,6 +5,8 @@
 !/answer/
 !/install/
 !/upgrade/
+!/brand/
+!/brand/**
 !/home/**
 !/admin/**
 !/answer/**
