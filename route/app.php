@@ -13,7 +13,7 @@ use think\Response;
 
 $renderStaticPage = static function (string $relativePath): Response {
     $file = public_path() . 'static' . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relativePath);
-    $html = is_file($file) ? file_get_contents($file) : '';
+    $html = is_file($file) && is_readable($file) ? @file_get_contents($file) : '';
 
     if ($html === false || $html === '') {
         return Response::create('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>页面未就绪</title></head><body><p>页面资源尚未就绪，请稍后重试。</p></body></html>', 'html', 200);
@@ -25,7 +25,9 @@ $renderStaticPage = static function (string $relativePath): Response {
     $versionParts = [];
     foreach (['app.js', 'styles.css'] as $asset) {
         $assetFile = $assetDir . $asset;
-        $versionParts[] = is_file($assetFile) ? (string) hash_file('crc32b', $assetFile) : 'none';
+        $versionParts[] = is_file($assetFile) && is_readable($assetFile)
+            ? (string) @hash_file('crc32b', $assetFile)
+            : 'none';
     }
     $html = str_replace('__ASSET_VERSION__', implode('-', $versionParts), $html);
 
@@ -53,6 +55,11 @@ Route::get('home', static function () use ($renderStaticPage) {
 Route::get('admin', static function () use ($renderStaticPage) {
     return $renderStaticPage('admin/index.html');
 });
+
+// 管理端为 hash 路由 SPA：刷新或代理补出子路径时统一回退到管理端入口页。
+Route::get('admin/:any', static function () use ($renderStaticPage) {
+    return $renderStaticPage('admin/index.html');
+})->pattern(['any' => '.*']);
 
 Route::get('s/:hash', static function (string $hash) use ($renderStaticPage) {
     if (!preg_match('/^[A-Za-z0-9_-]{6,64}$/', $hash)) {

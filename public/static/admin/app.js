@@ -736,12 +736,16 @@
       body: body,
       credentials: 'same-origin'
     }).then(function (response) {
+      var contentType = String(response.headers.get('Content-Type') || '').toLowerCase();
       return response.text().then(function (raw) {
         var payload = null;
         try {
           payload = raw ? JSON.parse(raw) : null;
         } catch (error) {
-          throw new ApiError(response.status, null, '服务返回了无法解析的内容');
+          var parseMessage = contentType.indexOf('text/html') >= 0
+            ? '服务暂时不可用，请稍后重试（HTTP ' + response.status + '）'
+            : '服务返回了无法解析的内容';
+          throw new ApiError(response.status, null, parseMessage);
         }
         if (!response.ok || !payload || payload.code !== 'OK') {
           var error = new ApiError(response.status, payload, '请求失败（HTTP ' + response.status + '）');
