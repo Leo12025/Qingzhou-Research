@@ -157,6 +157,7 @@ final class AnswerService
         if (isset($examApplied['exam'])) {
             $response['exam'] = $examApplied['exam'];
         }
+        OptionQuotaService::decorate($response);
 
         return $response;
     }
@@ -321,6 +322,7 @@ final class AnswerService
 
         Db::startTrans();
         try {
+            OptionQuotaService::reserve($validationSnapshot, $validated);
             $recordId = Db::table('answer_records')->insertGetId([
                 'survey_id' => $surveyId,
                 'version_id' => (int) $session['version_id'],

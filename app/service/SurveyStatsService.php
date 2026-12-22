@@ -606,6 +606,7 @@ final class SurveyStatsService
     private static function buildQuestions(array $survey, array $answered, array $optionCounts): array
     {
         $questionMap = self::questionMap($survey);
+        $usage = OptionQuotaService::usageMap();
         $questions = [];
         foreach ($questionMap as $code => $question) {
             $options = [];
@@ -617,10 +618,16 @@ final class SurveyStatsService
                 if ($optionCode === '') {
                     continue;
                 }
+                $optionId = (int) ($option['db_id'] ?? 0);
+                $quota = OptionQuotaService::normalizeQuotaValue($option['quota'] ?? null);
+                $used = $usage[$optionId]['quota_used'] ?? 0;
                 $options[] = [
                     'code' => $optionCode,
                     'label' => (string) ($option['label'] ?? ''),
                     'count' => $optionCounts[$code . ':' . $optionCode] ?? 0,
+                    'quota' => $quota,
+                    'quota_used' => $used,
+                    'quota_remaining' => $quota !== null ? max(0, $quota - $used) : null,
                 ];
             }
 

@@ -872,7 +872,16 @@
       settings: settings,
       options: Array.isArray(question.options) ? question.options.map(function (option) {
         var item = option && typeof option === 'object' ? option : {};
-        return { code: toText(item.code), label: toText(item.label), score: item.score, is_other: !!item.is_other };
+        return {
+          code: toText(item.code),
+          label: toText(item.label),
+          score: item.score,
+          is_other: !!item.is_other,
+          quota: item.quota === undefined || item.quota === null ? null : number(item.quota, 0),
+          quota_used: item.quota_used === undefined || item.quota_used === null ? undefined : number(item.quota_used, 0),
+          quota_remaining: item.quota_remaining === undefined || item.quota_remaining === null
+            ? null : number(item.quota_remaining, 0)
+        };
       }) : []
     };
   }
@@ -1366,7 +1375,14 @@
     if (type === 'dropdown') {
       var select = el('select', { class: 'select' });
       select.appendChild(el('option', { value: '', text: '请选择' }));
-      question.options.forEach(function (option) { select.appendChild(el('option', { value: option.code, text: option.label || option.code })); });
+      question.options.forEach(function (option) {
+        var optionNode = el('option', {
+          value: option.code,
+          text: (option.label || option.code) + optionQuotaLabel(option),
+          disabled: isOptionFull(option)
+        });
+        select.appendChild(optionNode);
+      });
       select.addEventListener('change', function () {
         var option = question.options.filter(function (item) { return item.code === select.value; })[0];
         handleChange(question, select.value, option ? option.label : '');
@@ -1384,15 +1400,20 @@
         otherRow.style.display = selectedCode && isOtherOption(question, selectedCode) ? '' : 'none';
       };
       question.options.forEach(function (option) {
-        var input = el('input', { type: 'radio', name: 'q_' + code, value: option.code });
+        var full = isOptionFull(option);
+        var input = el('input', { type: 'radio', name: 'q_' + code, value: option.code, disabled: full });
         input.addEventListener('change', function () {
           selectedCode = option.code;
           syncOtherRow();
           var field = otherRow ? otherRow.querySelector('[data-role="other-text"]') : null;
           handleChange(question, option.code, option.label, field ? field.value : '');
         });
-        list.appendChild(el('label', { class: 'choice-item' }, input,
-          el('span', {}, el('span', { class: 'choice-code', text: option.code + '.' }), el('span', { text: option.label || '选项' }))
+        list.appendChild(el('label', { class: 'choice-item' + (full ? ' choice-item--full' : '') }, input,
+          el('span', {},
+            el('span', { class: 'choice-code', text: option.code + '.' }),
+            el('span', { text: option.label || '选项' }),
+            optionQuotaLabel(option) ? el('span', { class: 'option-quota-hint', text: optionQuotaLabel(option) }) : null
+          )
         ));
         if (option.is_other) {
           otherRow = el('div', { class: 'other-input-row', style: { display: 'none' } },
@@ -1524,10 +1545,15 @@
         syncMultiOtherRow();
       };
       question.options.forEach(function (option) {
-        var input = el('input', { type: 'checkbox', value: option.code });
+        var full = isOptionFull(option);
+        var input = el('input', { type: 'checkbox', value: option.code, disabled: full });
         input.addEventListener('change', submitMulti);
-        multiList.appendChild(el('label', { class: 'choice-item' }, input,
-          el('span', {}, el('span', { class: 'choice-code', text: option.code + '.' }), el('span', { text: option.label || '选项' }))
+        multiList.appendChild(el('label', { class: 'choice-item' + (full ? ' choice-item--full' : '') }, input,
+          el('span', {},
+            el('span', { class: 'choice-code', text: option.code + '.' }),
+            el('span', { text: option.label || '选项' }),
+            optionQuotaLabel(option) ? el('span', { class: 'option-quota-hint', text: optionQuotaLabel(option) }) : null
+          )
         ));
         if (option.is_other) {
           multiOtherRow = el('div', { class: 'other-input-row', style: { display: 'none' } },
@@ -1773,6 +1799,57 @@
     });
   }
 
+  function quotaRemaining(option) {
+    if (!option || option.quota === null || option.quota === undefined || option.quota === '') return null;
+    var quota = number(option.quota, 0);
+    if (quota <= 0) return null;
+    return option.quota_remaining !== undefined && option.quota_remaining !== null
+      ? number(option.quota_remaining, 0)
+      : Math.max(0, quota - number(option.quota_used, 0));
+  }
+
+  function isOptionFull(option) {
+    var remaining = quotaRemaining(option);
+    return remaining !== null && remaining <= 0;
+  }
+
+  function optionQuotaLabel(option) {
+    var remaining = quotaRemaining(option);
+    if (remaining === null) return '';
+    return remaining <= 0 ? '（名额已满）' : '（剩余 ' + remaining + ' 名额）';
+  }
+
+  function clearFullOptionAnswers() {
+    Object.keys(state.answers).forEach(function (code) {
+      var question = state.questionMap[code];
+      if (!question || !Array.isArray(question.options)) return;
+      var answer = state.answers[code];
+      var json = answer && answer.answer_json && typeof answer.answer_json === 'object' ? answer.answer_json : {};
+      var full = function (value) {
+        var target = normalizeCode(value);
+        return isOptionFull(question.options.filter(function (item) {
+          return normalizeCode(item.code) === target;
+        })[0]);
+      };
+      if (SINGLE_TYPES[question.type]) {
+        if (json.option_code !== undefined && full(json.option_code)) delete json.option_code;
+        if (json.option_id !== undefined && full(json.option_id)) delete json.option_id;
+        if (json.option_code === undefined && json.option_id === undefined) {
+          delete json.other_text;
+          delete state.answers[code];
+        }
+      } else if (MULTI_TYPES[question.type]) {
+        ['option_codes', 'option_ids'].forEach(function (key) {
+          if (Array.isArray(json[key])) json[key] = json[key].filter(function (item) { return !full(item); });
+        });
+        var codes = json.option_codes || json.option_ids || [];
+        if (!codes.length) delete state.answers[code];
+      }
+      if (state.answers[code]) state.answers[code].answer_json = json;
+    });
+    persistLocal();
+  }
+
   function answerArray() {
     return Object.keys(state.answers).map(function (code) {
       var answer = state.answers[code] || {};
@@ -1897,14 +1974,17 @@
       if (SINGLE_TYPES[type]) {
         var value = normalizeCode(json.option_code || json.option_id);
         Array.prototype.forEach.call(card.querySelectorAll('input[type="radio"]'), function (input) {
-          input.checked = input.value === value;
+          input.checked = !input.disabled && input.value === value;
         });
         if (otherField) {
           otherField.value = toText(json.other_text);
           otherField.parentNode.style.display = value && isOtherOption(question, value) ? '' : 'none';
         }
         var select = card.querySelector('select');
-        if (select) select.value = value;
+        if (select) {
+          var matched = select.querySelector('option[value="' + value.replace(/"/g, '\\"') + '"]');
+          select.value = matched && !matched.disabled ? value : '';
+        }
         return;
       }
       if (type === 'ranking') {
@@ -1941,7 +2021,7 @@
       if (MULTI_TYPES[type]) {
         var selected = (json.option_codes || json.option_ids || []).map(normalizeCode);
         Array.prototype.forEach.call(card.querySelectorAll('input[type="checkbox"]'), function (input) {
-          input.checked = selected.indexOf(normalizeCode(input.value)) !== -1;
+          input.checked = !input.disabled && selected.indexOf(normalizeCode(input.value)) !== -1;
         });
         if (otherField) {
           otherField.value = toText(json.other_text);
@@ -2108,6 +2188,15 @@
     }).then(function (result) {
       return showSuccess(result || {});
     }).catch(function (error) {
+      if (error.code === 'OPTION_QUOTA_EXCEEDED') {
+        clearFullOptionAnswers();
+        return loadQuestions().then(function () {
+          clearFullOptionAnswers();
+          updateProgress();
+          applyValidationErrors(error.errors || {});
+          toast(error.message, 'error');
+        });
+      }
       if (error.status === 422) {
         applyValidationErrors(error.errors);
       } else if (error.status === 409) {

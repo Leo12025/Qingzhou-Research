@@ -157,6 +157,7 @@ final class SurveyService
     {
         $survey = self::findSurvey($surveyId, $userId, $teamId);
         $survey['draft'] = self::decode($survey['draft_json'] ?? null);
+        OptionQuotaService::decorate($survey['draft']);
         $survey['share_url'] = '/s/' . $survey['share_hash'];
         unset($survey['draft_json']);
 
@@ -663,6 +664,12 @@ final class SurveyService
         $oldOptionIds = Db::table('options')
             ->whereIn('question_id', $oldQuestionIds)
             ->column('id');
+        $oldQuotaUsed = $oldOptionIds !== []
+            ? Db::table('options')->whereIn('id', $oldOptionIds)->column('quota_used', 'id')
+            : [];
+        $oldQuota = $oldOptionIds !== []
+            ? Db::table('options')->whereIn('id', $oldOptionIds)->column('quota', 'id')
+            : [];
         $oldLogicIds = Db::table('logic_rules')->where('survey_id', $surveyId)->column('id');
 
         Db::table('logic_rules')->where('survey_id', $surveyId)->delete();
@@ -671,6 +678,7 @@ final class SurveyService
         Db::table('question_groups')->where('survey_id', $surveyId)->delete();
         Db::table('survey_settings')->where('survey_id', $surveyId)->delete();
 
+        $backfillOptionIds = [];
         foreach ($draft['groups'] as $groupIndex => &$group) {
             $groupId = self::reuseId($group['db_id'] ?? null, $oldGroupIds);
             if ($groupId === null) {
@@ -720,11 +728,16 @@ final class SurveyService
                         'is_exclusive' => $option['is_exclusive'] ? 1 : 0,
                         'is_other' => $option['is_other'] ? 1 : 0,
                         'score' => $option['score'],
+                        'quota' => $option['quota'] ?? null,
+                        'quota_used' => $optionId !== null ? (int) ($oldQuotaUsed[$optionId] ?? 0) : 0,
                     ];
                     if ($optionId === null) {
                         $optionId = Db::table('options')->insertGetId($optionData);
                     } else {
                         Db::table('options')->insert(array_merge(['id' => $optionId], $optionData));
+                        if (($oldQuota[$optionId] ?? null) === null && ($option['quota'] ?? null) > 0) {
+                            $backfillOptionIds[] = (int) $optionId;
+                        }
                     }
                     $option['db_id'] = (int) $optionId;
                 }
@@ -733,6 +746,10 @@ final class SurveyService
             unset($question);
         }
         unset($group);
+
+        if ($backfillOptionIds !== []) {
+            OptionQuotaService::backfillUsed($backfillOptionIds, $surveyId);
+        }
 
         foreach ($draft['logic'] as $index => &$rule) {
             if (!is_array($rule)) {

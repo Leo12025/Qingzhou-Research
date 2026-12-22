@@ -127,6 +127,9 @@ a { color: var(--brand); }
 .choice-item input { margin: 3px 0 0; accent-color: var(--brand); width: 16px; height: 16px; flex: 0 0 auto; }
 .choice-item span { word-break: break-word; font-size: 14px; }
 .choice-code { color: #98a2b3; margin-right: 6px; font-size: 12px; }
+.option-quota-hint { color: #667085; margin-left: 6px; font-size: 12px; }
+.choice-item--full { opacity: .55; background: #f8fafc; cursor: not-allowed; }
+.choice-item--full:hover { border-color: var(--line); background: #f8fafc; }
 .other-input-row { padding: 0 2px 2px 34px; }
 .other-input-row .input { min-height: 38px; }
 

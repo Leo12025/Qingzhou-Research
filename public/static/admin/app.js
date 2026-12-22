@@ -44,6 +44,7 @@
   ];
 
   var OPTION_TYPES = { single_choice: 1, multiple_choice: 1, dropdown: 1, list: 1, image_choice: 1, ranking: 1, percentage: 1 };
+  var QUOTA_TYPES = { single_choice: 1, multiple_choice: 1, dropdown: 1, list: 1, image_choice: 1 };
   var CHOICE_TYPES = OPTION_TYPES;
   var OTHER_TYPES = { single_choice: 1, multiple_choice: 1 };
   var SINGLE_TYPES = { single_choice: 1, dropdown: 1, image_choice: 1 };
@@ -124,6 +125,16 @@
   function number(value, fallback) {
     var parsed = Number(value);
     return isFinite(parsed) ? parsed : (fallback || 0);
+  }
+
+  function optionQuotaText(option) {
+    if (!option || option.quota === null || option.quota === undefined || option.quota === '') return '';
+    var quota = number(option.quota, 0);
+    if (quota <= 0) return '';
+    var remaining = option.quota_remaining !== undefined && option.quota_remaining !== null
+      ? number(option.quota_remaining, 0)
+      : Math.max(0, quota - number(option.quota_used, 0));
+    return remaining <= 0 ? '（名额已满 ' + quota + '/' + quota + '）' : '（剩余 ' + remaining + '/' + quota + ' 名额）';
   }
 
   function firstDefined() {
@@ -1987,7 +1998,11 @@
           sort_order: opt.sort_order === undefined || opt.sort_order === null ? 0 : number(opt.sort_order, 0),
           is_exclusive: !!opt.is_exclusive,
           is_other: !!opt.is_other,
-          score: opt.score === undefined || opt.score === null || opt.score === '' ? null : number(opt.score, 0)
+          score: opt.score === undefined || opt.score === null || opt.score === '' ? null : number(opt.score, 0),
+          quota: opt.quota === undefined || opt.quota === null || opt.quota === '' ? null : number(opt.quota, 0),
+          quota_used: opt.quota_used === undefined || opt.quota_used === null ? undefined : number(opt.quota_used, 0),
+          quota_remaining: opt.quota_remaining === undefined || opt.quota_remaining === null
+            ? null : number(opt.quota_remaining, 0)
         };
       }) : []
     };
@@ -2458,7 +2473,7 @@
           if (OPTION_TYPES[question.type] && question.options.length) {
             var preview = el('div', { class: 'option-preview' });
             question.options.slice(0, 8).forEach(function (option) {
-              preview.appendChild(el('span', { text: option.code + '. ' + (option.label || '未命名选项') + (option.is_other ? '（可填写）' : '') }));
+              preview.appendChild(el('span', { text: option.code + '. ' + (option.label || '未命名选项') + (option.is_other ? '（可填写）' : '') + optionQuotaText(option) }));
             });
             card.appendChild(preview);
           }
@@ -2595,7 +2610,8 @@
       form.appendChild(renderSettingsFields(question));
       form.appendChild(renderValidationRules(question));
       if (OPTION_TYPES[question.type]) form.appendChild(renderOptionEditor(question));
-      form.appendChild(renderExamQuestionSettings(question));
+      var examSettings = renderExamQuestionSettings(question);
+      if (examSettings) form.appendChild(examSettings);
 
       right.appendChild(form);
     }
@@ -3156,6 +3172,19 @@
         codeInput.addEventListener('input', function () { option.code = codeInput.value.toUpperCase().replace(/\s+/g, ''); markDirty(); renderCanvas(); });
         var labelInput = el('input', { class: 'input', type: 'text', value: option.label, placeholder: '选项文字' });
         labelInput.addEventListener('input', function () { option.label = labelInput.value; markDirty(); renderCanvas(); });
+        var quotaInput = null;
+        if (QUOTA_TYPES[question.type]) {
+          quotaInput = el('input', {
+            class: 'input', type: 'number', min: '1', step: '1',
+            value: option.quota === null || option.quota === undefined ? '' : option.quota,
+            placeholder: '名额', title: '选项名额上限，留空表示不限'
+          });
+          quotaInput.addEventListener('input', function () {
+            option.quota = quotaInput.value === '' ? null : number(quotaInput.value, 0);
+            markDirty();
+            renderCanvas();
+          });
+        }
         var scoreInput = el('input', { class: 'input', type: 'number', value: option.score === null ? '' : option.score, placeholder: '分值' });
         scoreInput.addEventListener('input', function () { option.score = scoreInput.value === '' ? null : number(scoreInput.value, 0); markDirty(); });
         var otherToggle = null;
@@ -3178,9 +3207,18 @@
           renderProperties();
           renderCanvas();
         });
-        list.appendChild(el('div', { class: 'option-row' + (otherToggle ? ' option-row--other' : '') }, codeInput, labelInput, scoreInput, otherToggle, remove));
+        list.appendChild(el('div', {
+          class: 'option-row' + (quotaInput ? ' option-row--quota' : '') + (otherToggle ? ' option-row--other' : ''),
+          title: optionQuotaText(option)
+        }, codeInput, labelInput, quotaInput, scoreInput, otherToggle, remove));
       });
       wrapper.appendChild(list);
+      if (QUOTA_TYPES[question.type]) {
+        wrapper.appendChild(el('p', {
+          class: 'field-hint',
+          text: '名额留空表示不限；设置后按提交顺序抢占名额，满额选项将不可选择，可在统计中查看剩余名额。'
+        }));
+      }
       var actions = el('div', { class: 'option-editor-actions' });
       var add = el('button', { class: 'button button--small', type: 'button', text: '+ 添加选项' });
       add.addEventListener('click', function () {
@@ -3188,6 +3226,7 @@
           code: nextOptionCode(question),
           label: '新选项',
           score: null,
+          quota: null,
           sort_order: question.options.length,
           is_exclusive: false,
           is_other: false
@@ -3204,6 +3243,7 @@
             code: nextOptionCode(question),
             label: '其他（请填写）',
             score: null,
+            quota: null,
             sort_order: question.options.length,
             is_exclusive: false,
             is_other: true
@@ -3237,7 +3277,7 @@
           var block = el('div', { class: 'preview-question' }, titleNode, descriptionNode);
           if (OPTION_TYPES[question.type]) {
             question.options.forEach(function (option) {
-              block.appendChild(el('div', { class: 'preview-option', text: option.code + '. ' + option.label + (option.is_other ? '（可填写）' : '') }));
+              block.appendChild(el('div', { class: 'preview-option', text: option.code + '. ' + option.label + (option.is_other ? '（可填写）' : '') + optionQuotaText(option) }));
             });
           }
           body.appendChild(block);
@@ -3735,6 +3775,7 @@
           code: nextOptionCode(question),
           label: toText(label),
           score: null,
+          quota: null,
           sort_order: index,
           is_exclusive: false,
           is_other: false
@@ -3916,6 +3957,7 @@
         code: String.fromCharCode(65 + index),
         label: label,
         score: null,
+        quota: null,
         sort_order: index,
         is_exclusive: false,
         is_other: false
@@ -4247,10 +4289,11 @@
       question.options.forEach(function (option) {
         var fill = el('div', { class: 'stat-bar-fill' });
         fill.style.width = Math.max(2, Math.round(option.count / max * 100)) + '%';
+        var quotaText = option.quota ? '（配额 ' + option.quota + '，剩余 ' + option.quota_remaining + '）' : '';
         block.appendChild(el('div', { class: 'stat-bar-row' },
           el('span', { class: 'label', text: option.label }),
           el('div', { class: 'stat-bar-track' }, fill),
-          el('span', { class: 'value', text: option.count + ' / ' + Math.round((option.count / max) * 100) + '%' })
+          el('span', { class: 'value', text: option.count + ' / ' + Math.round((option.count / max) * 100) + '%' + quotaText })
         ));
       });
       host.appendChild(block);
@@ -4270,7 +4313,10 @@
         options: options.map(function (option) {
           return {
             label: toText(option.label || option.name || option.option_label || option.code || '选项'),
-            count: number(option.count !== undefined ? option.count : (option.value !== undefined ? option.value : option.cnt), 0)
+            count: number(option.count !== undefined ? option.count : (option.value !== undefined ? option.value : option.cnt), 0),
+            quota: option.quota === undefined || option.quota === null ? null : number(option.quota, 0),
+            quota_remaining: option.quota_remaining === undefined || option.quota_remaining === null
+              ? null : number(option.quota_remaining, 0)
           };
         })
       };

@@ -114,6 +114,12 @@ final class DraftValidator
                         'is_exclusive' => (bool) ($rawOption['is_exclusive'] ?? false),
                         'is_other' => (bool) ($rawOption['is_other'] ?? false),
                         'score' => isset($rawOption['score']) ? (float) $rawOption['score'] : null,
+                        'quota' => self::normalizeOptionQuota(
+                            $rawOption['quota'] ?? null,
+                            $questionType,
+                            $code . ' 的选项 ' . $optionCode,
+                            $errors
+                        ),
                     ];
                 }
 
@@ -195,6 +201,28 @@ final class DraftValidator
             'logic' => $logic,
             'settings' => $settings,
         ];
+    }
+
+    private static function normalizeOptionQuota(
+        mixed $value,
+        string $questionType,
+        string $label,
+        array &$errors
+    ): ?int {
+        if ($value === null || $value === '' || $value === false || $value === 0 || $value === '0') {
+            return null;
+        }
+        if (!OptionQuotaService::supports($questionType)) {
+            $errors['questions'][] = $label . '：仅选择类题型支持设置名额配额';
+            return null;
+        }
+        if (is_bool($value) || !is_scalar($value) || !is_numeric($value)
+            || (float) $value != (float) (int) $value || (int) $value <= 0) {
+            $errors['questions'][] = $label . ' 的名额配额必须是正整数';
+            return null;
+        }
+
+        return (int) $value;
     }
 
     private static function normalizeQuestionSettings(
