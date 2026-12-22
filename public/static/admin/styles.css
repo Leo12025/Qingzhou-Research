@@ -268,8 +268,12 @@ tr:last-child td { border-bottom: 0; }
 .option-editor { display: grid; gap: 8px; }
 .option-row { display: grid; grid-template-columns: 42px 1fr 58px 28px; gap: 6px; align-items: center; }
 .option-row--other { grid-template-columns: 42px 1fr 58px auto 28px; }
-.option-row--quota { grid-template-columns: 42px 1fr 62px 58px 28px; }
-.option-row--quota.option-row--other { grid-template-columns: 42px 1fr 62px 58px auto 28px; }
+.option-row--head { font-size: 12px; color: var(--muted); padding: 0 2px; }
+.property-tabs { display: flex; gap: 4px; padding: 4px; margin-bottom: 14px; border-radius: 9px; background: var(--surface-soft); }
+.property-tab { flex: 1; padding: 7px 8px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 13px; cursor: pointer; }
+.property-tab:hover { color: var(--brand-dark); }
+.property-tab.is-active { background: #fff; color: var(--brand-dark); font-weight: 600; box-shadow: var(--shadow-sm); }
+.grading-mode-tag { display: inline-block; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-soft); color: var(--muted); font-size: 13px; }
 .option-row .input { min-width: 0; padding: 6px 8px; min-height: 32px; }
 .option-flag { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); white-space: nowrap; }
 .option-editor-actions { display: flex; gap: 8px; flex-wrap: wrap; }

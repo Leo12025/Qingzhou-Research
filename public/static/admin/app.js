@@ -52,7 +52,7 @@
   var NUMBER_TYPES = { number: 1, rating: 1, slider: 1, calculation: 1 };
   var TEXT_TYPES = { text: 1, textarea: 1, phone: 1, email: 1, url: 1, blank_fill: 1, essay: 1, rich_text: 1 };
   var NON_ANSWER_TYPES = { statement: 1, page_break: 1 };
-  var EXAM_OBJECTIVE_TYPES = { single_choice: 1, multiple_choice: 1, dropdown: 1, list: 1, true_false: 1, image_choice: 1 };
+  var EXAM_OBJECTIVE_TYPES = { single_choice: 1, multiple_choice: 1, true_false: 1, blank_fill: 1, calculation: 1 };
   var QUESTION_SHAPES = [
     { name: 'choice', types: CHOICE_TYPES },
     { name: 'text', types: { text: 1, textarea: 1, phone: 1, email: 1, url: 1, id_card: 1, blank_fill: 1, essay: 1, rich_text: 1 } },
@@ -2031,6 +2031,7 @@
       draft: draft,
       revision: revision,
       page: 'questions',
+      propertyTab: 'basic',
       dirty: false,
       saving: false,
       saveTimer: null,
@@ -2561,9 +2562,39 @@
         right.appendChild(el('p', { class: 'panel-note', text: '请选择题目编辑属性；问卷级配置请使用上方独立页签。' }));
         return;
       }
-      right.appendChild(el('h3', { class: 'panel-heading', text: '题目属性' }));
-      var form = el('div', { class: 'property-form' });
+      var answerable = !NON_ANSWER_TYPES[question.type];
+      var examEnabled = editor.draft.type === 'exam' && isAdvancedTeam(state.team);
+      var tabs = [{ key: 'basic', name: '基础' }];
+      if (answerable) tabs.push({ key: 'validation', name: '校验规则' });
+      if (examEnabled && answerable) tabs.push({ key: 'grading', name: '考试判分' });
+      if (!tabs.some(function (tab) { return tab.key === editor.propertyTab; })) {
+        editor.propertyTab = 'basic';
+      }
 
+      right.appendChild(el('h3', { class: 'panel-heading', text: '题目属性 · ' + question.code }));
+      var tabBar = el('div', { class: 'property-tabs' });
+      tabs.forEach(function (tab) {
+        tabBar.appendChild(el('button', {
+          class: 'property-tab' + (editor.propertyTab === tab.key ? ' is-active' : ''),
+          type: 'button',
+          text: tab.name,
+          onclick: function () { editor.propertyTab = tab.key; renderProperties(); }
+        }));
+      });
+      right.appendChild(tabBar);
+
+      var form = el('div', { class: 'property-form' });
+      if (editor.propertyTab === 'validation') {
+        form.appendChild(renderValidationRules(question));
+      } else if (editor.propertyTab === 'grading') {
+        form.appendChild(renderExamQuestionSettings(question));
+      } else {
+        renderBasicProperties(form, question);
+      }
+      right.appendChild(form);
+    }
+
+    function renderBasicProperties(form, question) {
       var code = el('input', { class: 'input', type: 'text', value: question.code });
       code.addEventListener('input', function () {
         question.code = code.value.toUpperCase().replace(/\s+/g, '');
@@ -2607,13 +2638,12 @@
         el('span', { class: 'switch' }, requiredInput, el('i'))
       ));
 
-      form.appendChild(renderSettingsFields(question));
-      form.appendChild(renderValidationRules(question));
+      var settingsFields = renderSettingsFields(question);
+      if (settingsFields.childNodes.length) {
+        settingsFields.insertBefore(el('h4', { class: 'panel-heading', text: '题型参数' }), settingsFields.firstChild);
+        form.appendChild(settingsFields);
+      }
       if (OPTION_TYPES[question.type]) form.appendChild(renderOptionEditor(question));
-      var examSettings = renderExamQuestionSettings(question);
-      if (examSettings) form.appendChild(examSettings);
-
-      right.appendChild(form);
     }
 
     function renderQuestionTypeField(question) {
@@ -2648,17 +2678,26 @@
     }
 
     function renderExamQuestionSettings(question) {
-      if (!isAdvancedTeam(state.team)) return null;
+      if (!isAdvancedTeam(state.team) || editor.draft.type !== 'exam') return null;
       if (NON_ANSWER_TYPES[question.type]) return null;
       var exam = question.settings.exam && typeof question.settings.exam === 'object' ? question.settings.exam : {};
       question.settings.exam = exam;
+      var objective = !!EXAM_OBJECTIVE_TYPES[question.type];
       var wrapper = el('div', { class: 'property-form exam-grading' });
-      wrapper.appendChild(el('h4', { class: 'panel-heading exam-section-title', text: '考试判分' }));
+
+      wrapper.appendChild(el('p', {
+        class: 'panel-note',
+        text: objective
+          ? '客观题自动判分：答案完全匹配得本题分值，否则 0 分；也可切换为人工阅卷。'
+          : '主观题固定由阅卷队列人工打分，最高不超过本题分值。'
+      }));
 
       var score = el('input', {
         class: 'input',
         type: 'number',
         min: '0',
+        step: 'any',
+        placeholder: '默认 1',
         value: exam.score === undefined || exam.score === null ? '' : exam.score
       });
       score.addEventListener('input', function () {
@@ -2666,21 +2705,52 @@
         else exam.score = number(score.value, 0);
         markDirty();
       });
-      wrapper.appendChild(el('div', { class: 'field' }, el('label', { text: '分值' }), score));
+      wrapper.appendChild(el('div', { class: 'field' }, el('label', { text: '题目分值' }), score));
 
-      if (EXAM_OBJECTIVE_TYPES[question.type]) {
+      if (objective) {
+        var answerHints = {
+          single_choice: '填写选项代码，例如 A',
+          multiple_choice: '多个选项代码用逗号分隔，例如 A,C',
+          true_false: '填写 true 或 false',
+          blank_fill: '多个可接受答案用竖线分隔，例如 北京|北京市',
+          calculation: '填写数值或标准文本答案'
+        };
         var answer = el('input', {
           class: 'input',
           type: 'text',
           value: exam.answer === undefined || exam.answer === null ? '' : exam.answer,
-          placeholder: '例如 A / A,B / true'
+          placeholder: answerHints[question.type] || '填写标准答案'
         });
         answer.addEventListener('input', function () {
           if (answer.value === '') delete exam.answer;
           else exam.answer = answer.value.trim();
           markDirty();
         });
-        wrapper.appendChild(el('div', { class: 'field' }, el('label', { text: '正确答案（客观题）' }), answer));
+        wrapper.appendChild(el('div', { class: 'field' },
+          el('label', { text: '标准答案' }),
+          answer,
+          el('span', { class: 'field-hint', text: answerHints[question.type] || '用于自动判分' })
+        ));
+
+        var manual = el('input', {
+          type: 'checkbox',
+          checked: !!exam.manual_grading
+        });
+        manual.addEventListener('change', function () { exam.manual_grading = manual.checked; markDirty(); });
+        wrapper.appendChild(el('label', { class: 'switch-row' },
+          el('span', { text: '人工阅卷' }),
+          el('span', { class: 'switch' }, manual, el('i'))
+        ));
+        wrapper.appendChild(el('p', {
+          class: 'field-hint',
+          text: '开启后由阅卷人手动给分，标准答案仍需填写（发布校验要求）。'
+        }));
+      } else {
+        exam.manual_grading = true;
+        wrapper.appendChild(el('div', { class: 'field' },
+          el('label', { text: '判分方式' }),
+          el('span', { class: 'grading-mode-tag', text: '人工阅卷（主观题固定）' })
+        ));
       }
 
       var points = el('input', {
@@ -2697,15 +2767,19 @@
       });
       wrapper.appendChild(el('div', { class: 'field' }, el('label', { text: '知识点' }), points));
 
-      var manual = el('input', {
-        type: 'checkbox',
-        checked: exam.manual_grading === undefined ? !EXAM_OBJECTIVE_TYPES[question.type] : !!exam.manual_grading
+      var analysis = el('textarea', {
+        class: 'textarea',
+        rows: '3',
+        placeholder: '阅卷或成绩单中展示的解析（选填）'
       });
-      manual.addEventListener('change', function () { exam.manual_grading = manual.checked; markDirty(); });
-      wrapper.appendChild(el('label', { class: 'switch-row' },
-        el('span', { text: '人工阅卷' }),
-        el('span', { class: 'switch' }, manual, el('i'))
-      ));
+      analysis.value = toText(exam.analysis);
+      analysis.addEventListener('input', function () {
+        var value = analysis.value.trim();
+        if (value) exam.analysis = value;
+        else delete exam.analysis;
+        markDirty();
+      });
+      wrapper.appendChild(el('div', { class: 'field' }, el('label', { text: '答案解析' }), analysis));
       return wrapper;
     }
 
@@ -3032,6 +3106,10 @@
       var rules = question.settings.validation_rules;
       var wrapper = el('div', { class: 'property-form' });
       wrapper.appendChild(el('h4', { class: 'panel-heading', text: '校验规则' }));
+      wrapper.appendChild(el('p', {
+        class: 'panel-note',
+        text: '控制作答格式与必答校验，不影响考试得分；考试分值、标准答案与人工阅卷请在「考试判分」中设置。'
+      }));
       var list = el('div', { class: 'option-editor' });
 
       function renderList() {
@@ -3166,6 +3244,27 @@
     function renderOptionEditor(question) {
       var wrapper = el('div', { class: 'property-form' });
       wrapper.appendChild(el('h4', { class: 'panel-heading', text: '选项' }));
+      var isExam = editor.draft.type === 'exam';
+      var showQuota = !!QUOTA_TYPES[question.type];
+      var showScore = !isExam;
+      var hasOther = !!OTHER_TYPES[question.type];
+      var columns = ['42px', '1fr'];
+      if (showQuota) columns.push('62px');
+      if (showScore) columns.push('58px');
+      if (hasOther) columns.push('auto');
+      columns.push('28px');
+      var gridTemplate = columns.join(' ');
+      var header = el('div', { class: 'option-row option-row--head' },
+        el('span', { text: '代码' }),
+        el('span', { text: '选项文字' }),
+        showQuota ? el('span', { text: '名额' }) : null,
+        showScore ? el('span', { text: '计分' }) : null,
+        hasOther ? el('span', { text: '其他' }) : null,
+        el('span')
+      );
+      header.style.gridTemplateColumns = gridTemplate;
+      wrapper.appendChild(header);
+
       var list = el('div', { class: 'option-editor' });
       question.options.forEach(function (option, index) {
         var codeInput = el('input', { class: 'input', type: 'text', value: option.code });
@@ -3173,7 +3272,7 @@
         var labelInput = el('input', { class: 'input', type: 'text', value: option.label, placeholder: '选项文字' });
         labelInput.addEventListener('input', function () { option.label = labelInput.value; markDirty(); renderCanvas(); });
         var quotaInput = null;
-        if (QUOTA_TYPES[question.type]) {
+        if (showQuota) {
           quotaInput = el('input', {
             class: 'input', type: 'number', min: '1', step: '1',
             value: option.quota === null || option.quota === undefined ? '' : option.quota,
@@ -3185,10 +3284,20 @@
             renderCanvas();
           });
         }
-        var scoreInput = el('input', { class: 'input', type: 'number', value: option.score === null ? '' : option.score, placeholder: '分值' });
-        scoreInput.addEventListener('input', function () { option.score = scoreInput.value === '' ? null : number(scoreInput.value, 0); markDirty(); });
+        var scoreInput = null;
+        if (showScore) {
+          scoreInput = el('input', {
+            class: 'input', type: 'number', step: 'any',
+            value: option.score === null || option.score === undefined ? '' : option.score,
+            placeholder: '计分', title: '选项分值（问卷计分，不参与考试判分）'
+          });
+          scoreInput.addEventListener('input', function () {
+            option.score = scoreInput.value === '' ? null : number(scoreInput.value, 0);
+            markDirty();
+          });
+        }
         var otherToggle = null;
-        if (OTHER_TYPES[question.type]) {
+        if (hasOther) {
           otherToggle = el('label', { class: 'option-flag', title: '勾选后答卷人选择该项时可自行填写文字' },
             el('input', { type: 'checkbox', checked: !!option.is_other, onchange: function () {
               option.is_other = this.checked;
@@ -3207,13 +3316,26 @@
           renderProperties();
           renderCanvas();
         });
-        list.appendChild(el('div', {
-          class: 'option-row' + (quotaInput ? ' option-row--quota' : '') + (otherToggle ? ' option-row--other' : ''),
-          title: optionQuotaText(option)
-        }, codeInput, labelInput, quotaInput, scoreInput, otherToggle, remove));
+        var row = el('div', { class: 'option-row', title: optionQuotaText(option) },
+          codeInput, labelInput, quotaInput, scoreInput, otherToggle, remove
+        );
+        row.style.gridTemplateColumns = gridTemplate;
+        list.appendChild(row);
       });
       wrapper.appendChild(list);
-      if (QUOTA_TYPES[question.type]) {
+      if (showScore) {
+        wrapper.appendChild(el('p', {
+          class: 'field-hint',
+          text: '「计分」用于问卷/投票的答卷得分汇总（按所选选项累加），不参与考试判分。'
+        }));
+      }
+      if (isExam) {
+        wrapper.appendChild(el('p', {
+          class: 'field-hint',
+          text: '考试模式下选项分值不参与判分，题目分值、标准答案与人工阅卷请在「考试判分」中配置。'
+        }));
+      }
+      if (showQuota) {
         wrapper.appendChild(el('p', {
           class: 'field-hint',
           text: '名额留空表示不限；设置后按提交顺序抢占名额，满额选项将不可选择，可在统计中查看剩余名额。'
