@@ -88,15 +88,18 @@ final class TenantService
 
         $rows = Db::table('teams')
             ->join('users', 'users.id=teams.owner_id', 'left')
-            ->field('teams.id,teams.name,teams.owner_id,teams.advanced_enabled,teams.wecom_enabled,users.username AS owner_name')
+            ->field('teams.id,teams.name,teams.owner_id,teams.advanced_enabled,teams.wecom_enabled,teams.advanced_expires_at,users.username AS owner_name')
             ->order('teams.id', 'asc')
             ->select()
             ->toArray();
 
         return array_map(static function ($row): array {
             $data = is_array($row) ? $row : $row->toArray();
-            $data['advanced_enabled'] = (int) ($data['advanced_enabled'] ?? 0) === 1;
-            $data['wecom_enabled'] = (int) ($data['wecom_enabled'] ?? 0) === 1;
+            $status = AdvancedService::status((int) $data['id']);
+            $data['advanced_enabled'] = $status['effective'];
+            $data['wecom_enabled'] = $status['effective'];
+            $data['advanced_expired'] = $status['expired'];
+            $data['advanced_expires_at'] = $status['expires_at'];
             $data['member_count'] = (int) Db::table('team_members')
                 ->where('team_id', (int) $data['id'])
                 ->count();
@@ -237,13 +240,12 @@ final class TenantService
             throw ApiException::validation('团队所有者不存在', ['owner_id' => ['请选择已启用的用户']]);
         }
 
-        $advancedEnabled = self::boolOption($payload, 'advanced_enabled', false) ? 1 : 0;
-        $wecomEnabled = self::boolOption($payload, 'wecom_enabled', false) ? 1 : 0;
-        // 租户中心只有一个高级团队开关，勾选后企微投放必须同时可用。
-        if ($advancedEnabled === 1 || $wecomEnabled === 1) {
-            $advancedEnabled = 1;
-            $wecomEnabled = 1;
-        }
+        // 企微投放已归纳为高级能力，由高级开关统一驱动。
+        $advancedEnabled = (self::boolOption($payload, 'advanced_enabled', false)
+            || self::boolOption($payload, 'wecom_enabled', false)) ? 1 : 0;
+        $expiresAt = $advancedEnabled === 1
+            ? self::normalizeAdvancedExpiresAt($payload['advanced_expires_at'] ?? null)
+            : null;
         $now = date('Y-m-d H:i:s');
         Db::startTrans();
         try {
@@ -251,7 +253,8 @@ final class TenantService
                 'name' => $name,
                 'owner_id' => $ownerId,
                 'advanced_enabled' => $advancedEnabled,
-                'wecom_enabled' => $wecomEnabled,
+                'wecom_enabled' => $advancedEnabled,
+                'advanced_expires_at' => $expiresAt,
                 'created_at' => $now,
                 'updated_at' => $now,
             ]);
@@ -267,13 +270,22 @@ final class TenantService
             throw $exception;
         }
 
-        self::audit($actorId, 'tenant_team_created', ['team_id' => $teamId, 'owner_id' => $ownerId]);
+        self::audit($actorId, 'tenant_team_created', [
+            'team_id' => $teamId,
+            'owner_id' => $ownerId,
+            'advanced_enabled' => (bool) $advancedEnabled,
+            'advanced_expires_at' => $expiresAt,
+        ]);
+
+        $status = AdvancedService::status($teamId);
 
         return [
             'id' => $teamId,
             'name' => $name,
-            'advanced_enabled' => (bool) Db::table('teams')->where('id', $teamId)->value('advanced_enabled'),
-            'wecom_enabled' => (bool) Db::table('teams')->where('id', $teamId)->value('wecom_enabled'),
+            'advanced_enabled' => $status['effective'],
+            'wecom_enabled' => $status['effective'],
+            'advanced_expired' => $status['expired'],
+            'advanced_expires_at' => $status['expires_at'],
         ];
     }
 
@@ -292,41 +304,35 @@ final class TenantService
         ];
         $detail = ['team_id' => $teamId, 'name' => $name];
         if (array_key_exists('advanced_enabled', $payload) || array_key_exists('wecom_enabled', $payload)) {
-            $current = Db::table('teams')
-                ->field('advanced_enabled,wecom_enabled')
-                ->where('id', $teamId)
-                ->find();
             $advancedEnabled = array_key_exists('advanced_enabled', $payload)
                 ? (self::boolOption($payload, 'advanced_enabled', false) ? 1 : 0)
-                : (int) ($current['advanced_enabled'] ?? 0);
-            $wecomEnabled = array_key_exists('wecom_enabled', $payload)
-                ? (self::boolOption($payload, 'wecom_enabled', false) ? 1 : 0)
-                : (int) ($current['wecom_enabled'] ?? 0);
-            // 租户中心的单一高级开关需要同时驱动企微开关；单独关闭企微则保留其他高级能力。
-            if (array_key_exists('advanced_enabled', $payload)) {
-                $wecomEnabled = $advancedEnabled;
-            }
-            if ($wecomEnabled === 1) {
-                $advancedEnabled = 1;
-            }
+                : (self::boolOption($payload, 'wecom_enabled', false) ? 1 : 0);
             $updates['advanced_enabled'] = $advancedEnabled;
-            $updates['wecom_enabled'] = $wecomEnabled;
+            $updates['wecom_enabled'] = $advancedEnabled;
             $detail['advanced_enabled'] = (bool) $advancedEnabled;
-            $detail['wecom_enabled'] = (bool) $wecomEnabled;
+            $detail['wecom_enabled'] = (bool) $advancedEnabled;
+        }
+        if (array_key_exists('advanced_expires_at', $payload)) {
+            $expiresAt = self::normalizeAdvancedExpiresAt($payload['advanced_expires_at']);
+            $updates['advanced_expires_at'] = $expiresAt;
+            $detail['advanced_expires_at'] = $expiresAt;
+        }
+        if (isset($updates['advanced_enabled']) && $updates['advanced_enabled'] === 0) {
+            $updates['advanced_expires_at'] = null;
+            $detail['advanced_expires_at'] = null;
         }
         Db::table('teams')->where('id', $teamId)->update($updates);
         self::audit($actorId, 'tenant_team_updated', $detail);
 
-        $team = Db::table('teams')
-            ->field('advanced_enabled,wecom_enabled')
-            ->where('id', $teamId)
-            ->find();
+        $status = AdvancedService::status($teamId);
 
         return [
             'id' => $teamId,
             'name' => $name,
-            'advanced_enabled' => (bool) ($team['advanced_enabled'] ?? 0),
-            'wecom_enabled' => (bool) ($team['wecom_enabled'] ?? 0),
+            'advanced_enabled' => $status['effective'],
+            'wecom_enabled' => $status['effective'],
+            'advanced_expired' => $status['expired'],
+            'advanced_expires_at' => $status['expires_at'],
         ];
     }
 
@@ -662,6 +668,23 @@ final class TenantService
             return $value;
         }
         return in_array(strtolower(trim((string) $value)), ['1', 'true', 'yes', 'on'], true);
+    }
+
+    private static function normalizeAdvancedExpiresAt(mixed $value): ?string
+    {
+        if ($value === null || (is_string($value) && in_array(trim(strtolower($value)), ['', 'never', 'null'], true))) {
+            return null;
+        }
+        $text = trim((string) $value);
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $text)) {
+            $text .= ' 23:59:59';
+        }
+        $timestamp = strtotime($text);
+        if ($timestamp === false) {
+            throw ApiException::validation('高级功能到期时间无效', ['advanced_expires_at' => ['请输入有效的日期时间']]);
+        }
+
+        return date('Y-m-d H:i:s', $timestamp);
     }
 
     private static function moveSurveyData(int $sourceId, int $targetId, array $surveyIds): array

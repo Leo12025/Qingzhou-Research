@@ -74,8 +74,38 @@ final class PlatformSettingsService
     {
         $settings = self::load('team', $teamId);
         $settings['ai_config'] = self::publicAiConfig(self::aiConfig($teamId));
+        $overrides = self::teamAnswerThemeOverrides($teamId);
+        $settings['answer_theme'] = self::teamAnswerTheme($teamId);
+        $settings['answer_theme_overrides'] = $overrides;
 
         return $settings;
+    }
+
+    public static function teamAnswerTheme(int $teamId): array
+    {
+        $theme = self::answerTheme();
+        if (!AdvancedService::isEnabled($teamId)) {
+            return $theme;
+        }
+
+        return array_merge($theme, self::teamAnswerThemeOverrides($teamId));
+    }
+
+    private static function teamAnswerThemeOverrides(int $teamId): array
+    {
+        if (!AdvancedService::isEnabled($teamId)) {
+            return [];
+        }
+        $values = self::readValues('team', $teamId);
+        $theme = is_array($values['answer_theme'] ?? null) ? $values['answer_theme'] : [];
+        $result = [];
+        foreach ($theme as $key => $value) {
+            if (in_array((string) $key, self::THEME_KEYS, true)) {
+                $result[(string) $key] = (string) $value;
+            }
+        }
+
+        return $result;
     }
 
     private static function load(string $scope, int $scopeId): array
@@ -230,12 +260,36 @@ final class PlatformSettingsService
     {
         AccessService::assertManager($userId, $teamId);
         AdvancedService::assertEnabled($teamId);
-        $updates = $payload['ai_config'] ?? null;
-        if (!is_array($updates)) {
-            throw ApiException::validation('AI 配置格式错误', ['ai_config' => ['必须是对象']]);
+        if (!array_key_exists('ai_config', $payload) && !array_key_exists('answer_theme', $payload)) {
+            throw ApiException::validation('没有可保存的设置');
         }
-        $config = self::normalizeAiConfig($updates, self::aiConfig($teamId));
-        self::persist('team', $teamId, 'ai_config', $config);
+        $updates = $payload['ai_config'] ?? null;
+        if ($updates !== null) {
+            if (!is_array($updates)) {
+                throw ApiException::validation('AI 配置格式错误', ['ai_config' => ['必须是对象']]);
+            }
+            $config = self::normalizeAiConfig($updates, self::aiConfig($teamId));
+            self::persist('team', $teamId, 'ai_config', $config);
+        }
+        if (array_key_exists('answer_theme', $payload)) {
+            if (!is_array($payload['answer_theme'])) {
+                throw ApiException::validation('答卷样式格式错误', ['answer_theme' => ['必须是对象']]);
+            }
+            $ownTheme = self::teamAnswerThemeOverrides($teamId);
+            foreach ($payload['answer_theme'] as $key => $value) {
+                $key = (string) $key;
+                if (!in_array($key, self::THEME_KEYS, true)) {
+                    throw ApiException::validation('答卷样式包含未知字段', ['answer_theme' => ['未知字段：' . $key]]);
+                }
+                $text = is_scalar($value) || $value === null ? trim((string) $value) : '';
+                if ($text === '') {
+                    unset($ownTheme[$key]);
+                    continue;
+                }
+                $ownTheme[$key] = self::validateThemeValue($key, $text);
+            }
+            self::persist('team', $teamId, 'answer_theme', $ownTheme);
+        }
         Db::table('operation_logs')->insert([
             'user_id' => $userId,
             'survey_id' => null,

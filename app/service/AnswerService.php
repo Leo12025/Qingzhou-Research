@@ -18,6 +18,7 @@ final class AnswerService
         if ($survey === null) {
             throw ApiException::shareHashNotFound();
         }
+        AdvancedService::assertAnsweringAllowed($survey);
         if ($resolved['is_old']) {
             return [
                 'updated' => true,
@@ -31,7 +32,7 @@ final class AnswerService
 
         $surveyId = (int) $survey['id'];
         $snapshot = self::snapshot($surveyId, (int) ($survey['current_version_id'] ?? 0));
-        $theme = PlatformSettingsService::answerTheme();
+        $theme = PlatformSettingsService::teamAnswerTheme((int) $survey['team_id']);
         foreach (SurveyService::surveyTheme($surveyId) as $key => $value) {
             if ($value !== '' && $value !== null && $value !== 0) {
                 $theme[$key] = $value;
@@ -482,6 +483,9 @@ final class AnswerService
 
         $session = is_array($row) ? $row : $row->toArray();
         $submitted = (string) ($session['status'] ?? '') === 'submitted';
+        if (!$submitted) {
+            AdvancedService::assertAnsweringAllowed($session);
+        }
         if (!$submitted && !empty($session['expires_at'])
             && strtotime((string) $session['expires_at']) <= time()) {
             if ($autoFinalize && (string) ($session['survey_type'] ?? '') === 'exam') {

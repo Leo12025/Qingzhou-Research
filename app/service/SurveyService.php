@@ -15,6 +15,14 @@ final class SurveyService
         return date('Y-m-d H:i:s');
     }
 
+    public static function assertDraftAllowed(array $draft, int $teamId): void
+    {
+        self::assertExamFeature((string) ($draft['type'] ?? ''), $teamId);
+        self::assertExamQuestionsAllowed($draft, $teamId);
+        self::assertSurveyThemeAllowed($draft, $teamId);
+        self::assertLogicValid($draft);
+    }
+
     private static function assertExamFeature(string $type, int $teamId): void
     {
         if ($type === 'exam') {
@@ -498,6 +506,7 @@ final class SurveyService
         $survey = self::findSurvey($surveyId, $userId, $teamId);
         $draft = self::decode($survey['draft_json'] ?? null);
         $draft['title'] = ($draft['title'] ?? $survey['title']) . '（副本）';
+        self::assertDraftAllowed($draft, $teamId);
 
         Db::startTrans();
         try {

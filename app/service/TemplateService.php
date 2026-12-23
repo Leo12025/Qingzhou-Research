@@ -113,6 +113,7 @@ final class TemplateService
         }
 
         $draft = is_array($survey['draft'] ?? null) ? $survey['draft'] : [];
+        SurveyService::assertDraftAllowed($draft, $teamId);
         if (isset($draft['settings']) && is_array($draft['settings'])) {
             unset($draft['settings']['access_password']);
         }

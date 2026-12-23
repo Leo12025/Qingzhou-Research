@@ -919,17 +919,12 @@
 
   function isAdvancedTeam(team) {
     if (!team) return false;
-    if (typeof team.advanced_enabled !== 'undefined' && team.advanced_enabled !== null) {
-      return team.advanced_enabled === true || team.advanced_enabled === 1;
-    }
-    return team.wecom_enabled === true || team.wecom_enabled === 1;
+    return team.advanced_enabled === true || team.advanced_enabled === 1;
   }
 
   function availableSurveyTypes() {
     if (isAdvancedTeam(state.team)) return SURVEY_TYPES.slice();
-    return SURVEY_TYPES.filter(function (item) {
-      return item.value !== 'exam' || !!(state.editor && state.editor.draft && state.editor.draft.type === 'exam');
-    });
+    return SURVEY_TYPES.filter(function (item) { return item.value !== 'exam'; });
   }
 
   function surveyTypeText(type) {
@@ -1207,10 +1202,15 @@
     ensureBootstrap().then(function () {
       if (serial !== state.routeSerial) return;
       clear(content);
-      if (route.key === 'insights' && !isAdvancedTeam(state.team)) {
+      var advancedRouteHints = {
+        insights: '可信链与 AI 分析属于高级团队功能，请联系平台管理员开通高级团队。',
+        grading: '阅卷中心属于高级团队功能，请联系平台管理员开通高级团队。',
+        wecom: '企微投放属于高级团队功能，请联系平台管理员开通高级团队。'
+      };
+      if (advancedRouteHints[route.key] && !isAdvancedTeam(state.team)) {
         content.appendChild(el('div', { class: 'empty' },
           el('strong', { text: '无权访问' }),
-          el('p', { text: '可信链与 AI 分析属于高级团队功能，请联系平台管理员开通高级团队。' })
+          el('p', { text: advancedRouteHints[route.key] })
         ));
         return;
       }
@@ -6499,6 +6499,18 @@
       return card;
     }
 
+    function advancedExpiryText(item) {
+      if (item.advanced_expired) return '已到期（' + toText(item.advanced_expires_at || '').slice(0, 10) + '）';
+      if (!item.advanced_enabled) return '未开通';
+      if (!item.advanced_expires_at) return '长期有效';
+      return '至 ' + toText(item.advanced_expires_at).slice(0, 10);
+    }
+
+    function todayDateValue() {
+      var now = new Date();
+      return now.getFullYear() + '-' + ('0' + (now.getMonth() + 1)).slice(-2) + '-' + ('0' + now.getDate()).slice(-2);
+    }
+
     function renderAdvanced(items, reload) {
       var card = el('div', { class: 'card' });
       card.appendChild(el('div', { class: 'card-head' },
@@ -6506,46 +6518,85 @@
         el('span', { class: 'badge badge--advanced', text: '高级' })
       ));
       card.appendChild(el('div', { class: 'card-body' },
-        el('p', { class: 'card-subtitle', text: '高级团队可使用企微投放与考试模式。勾选后团队管理员才可在团队中心配置；企微回调地址固定并自动拼接团队 ID。' })
+        el('p', { class: 'card-subtitle', text: '高级团队可使用考试模式与考试题型、企微投放、可信链与 AI 分析、人工阅卷、问卷 Logo 及团队品牌样式。到期后自动停答已发布考试，续期后恢复；企微已归入高级能力，不单独开关。' })
       ));
       if (!items.length) {
         card.appendChild(el('div', { class: 'empty', text: '平台暂无团队' }));
         return card;
       }
+
+      function saveAdvanced(item, enabled, expiresDate, checkbox, dateInput) {
+        checkbox.disabled = true;
+        dateInput.disabled = true;
+        api('/api/v1/tenant/teams/' + item.id, {
+          method: 'PUT',
+          body: {
+            name: item.name,
+            advanced_enabled: enabled,
+            advanced_expires_at: enabled ? (expiresDate || 'never') : 'never'
+          }
+        }).then(function (data) {
+          if (state.team && String(state.team.id) === String(item.id)) {
+            state.team.advanced_enabled = !!(data && data.advanced_enabled);
+            state.team.wecom_enabled = !!(data && data.wecom_enabled);
+            state.team.advanced_expired = !!(data && data.advanced_expired);
+            state.team.advanced_expires_at = (data && data.advanced_expires_at) || null;
+            syncAdvancedNav();
+          }
+          toast(enabled ? '高级功能已保存' : '高级功能已关闭', 'success');
+          reload();
+        }).catch(function (error) {
+          checkbox.checked = !!item.advanced_enabled || !!item.advanced_expired;
+          dateInput.value = item.advanced_expires_at ? toText(item.advanced_expires_at).slice(0, 10) : '';
+          toast(errorMessage(error), 'error');
+        }).then(function () {
+          checkbox.disabled = false;
+          dateInput.disabled = !checkbox.checked;
+        });
+      }
+
       var wrap = el('div', { class: 'table-wrap', style: { border: '0' } });
       var table = el('table');
+      var thead = el('thead', {}, el('tr', {},
+        el('th', { text: '团队' }),
+        el('th', { text: '高级能力' }),
+        el('th', { text: '有效期（留空长期）' }),
+        el('th', { text: '企微回调地址' }),
+        el('th', { text: '状态' })
+      ));
       var tbody = el('tbody');
       items.forEach(function (item) {
-        var enabledNow = item.advanced_enabled === true || item.advanced_enabled === 1;
+        var expiredNow = !!item.advanced_expired;
+        var enabledNow = item.advanced_enabled === true || item.advanced_enabled === 1 || expiredNow;
+        var expiresDate = item.advanced_expires_at ? toText(item.advanced_expires_at).slice(0, 10) : '';
         var checkbox = el('input', { type: 'checkbox', checked: enabledNow });
+        var dateInput = el('input', {
+          class: 'input', type: 'date',
+          value: expiresDate,
+          disabled: !enabledNow
+        });
         checkbox.addEventListener('change', function () {
-          var enabled = checkbox.checked;
-          checkbox.disabled = true;
-          api('/api/v1/tenant/teams/' + item.id, {
-            method: 'PUT',
-            body: { name: item.name, advanced_enabled: enabled }
-          }).then(function (data) {
-            if (state.team && String(state.team.id) === String(item.id)) {
-              state.team.advanced_enabled = !!(data && data.advanced_enabled);
-              state.team.wecom_enabled = !!(data && data.wecom_enabled);
-              syncAdvancedNav();
-            }
-            toast(enabled ? '高级功能已开通' : '高级功能已关闭', 'success');
-            reload();
-          }).catch(function (error) {
-            checkbox.checked = !enabled;
-            toast(errorMessage(error), 'error');
-          }).then(function () {
-            checkbox.disabled = false;
-          });
+          dateInput.disabled = !checkbox.checked;
+          var nextDate = dateInput.value;
+          if (checkbox.checked && expiredNow && nextDate && nextDate <= todayDateValue()) {
+            nextDate = '';
+            dateInput.value = '';
+          }
+          saveAdvanced(item, checkbox.checked, nextDate, checkbox, dateInput);
+        });
+        dateInput.addEventListener('change', function () {
+          if (!checkbox.checked) return;
+          saveAdvanced(item, true, dateInput.value, checkbox, dateInput);
         });
         tbody.appendChild(el('tr', {},
           el('td', { class: 'cell-title' }, el('strong', { text: toText(item.name) }), el('small', { text: 'ID ' + item.id })),
-          el('td', {}, el('label', { class: 'checkbox-line' }, checkbox, el('span', { text: '高级团队（企微投放、考试模式）' }))),
+          el('td', {}, el('label', { class: 'checkbox-line' }, checkbox, el('span', { text: '开通高级团队' }))),
+          el('td', {}, dateInput),
           el('td', {}, el('span', { class: 'muted', text: '/api/v1/wecom/callback/' + item.id })),
-          el('td', {}, tenantBadge(enabledNow ? 1 : 0))
+          el('td', {}, el('span', { class: 'muted', text: advancedExpiryText(item) }))
         ));
       });
+      table.appendChild(thead);
       table.appendChild(tbody);
       wrap.appendChild(table);
       card.appendChild(wrap);
@@ -6560,21 +6611,40 @@
         if (team ? String(item.id) === String(team.owner_id) : Number(item.id) === Number(state.user && state.user.id)) option.selected = true;
         owner.appendChild(option);
       });
+      var advanced = el('input', { type: 'checkbox', checked: !!(team && team.advanced_enabled) });
+      var expiresAt = el('input', {
+        class: 'input', type: 'date',
+        value: team && team.advanced_expires_at ? toText(team.advanced_expires_at).slice(0, 10) : '',
+        disabled: !advanced.checked
+      });
+      advanced.addEventListener('change', function () { expiresAt.disabled = !advanced.checked; });
       openModal({
-        title: team ? '重命名团队' : '新建团队',
+        title: team ? '编辑团队' : '新建团队',
         wide: !team,
         body: el('div', { class: 'modal-form' },
           el('div', { class: 'field' }, el('label', { text: '团队名称' }), name),
-          team ? el('div') : el('div', { class: 'field' }, el('label', { text: '所有者' }), owner)
+          team ? el('div') : el('div', { class: 'field' }, el('label', { text: '所有者' }), owner),
+          el('div', { class: 'field' }, el('label', { text: '高级功能' }),
+            el('label', { class: 'checkbox-line' }, advanced, el('span', { text: '开通高级团队（含企微投放）' }))),
+          el('div', { class: 'field' }, el('label', { text: '高级有效期（留空长期）' }), expiresAt)
         ),
         confirmText: team ? '保存' : '创建',
         onConfirm: function () {
-          var body = { name: name.value.trim() };
+          var body = {
+            name: name.value.trim(),
+            advanced_enabled: advanced.checked,
+            advanced_expires_at: advanced.checked ? (expiresAt.value || 'never') : 'never'
+          };
           if (!team && owner.value) body.owner_id = Number(owner.value);
           return api(team ? '/api/v1/tenant/teams/' + team.id : '/api/v1/tenant/teams', {
             method: team ? 'PUT' : 'POST',
             body: body
           }).then(function () {
+            if (state.team && team && String(state.team.id) === String(team.id)) {
+              state.team.advanced_enabled = advanced.checked;
+              state.team.wecom_enabled = advanced.checked;
+              syncAdvancedNav();
+            }
             toast(team ? '团队已更新' : '团队已创建', 'success');
             reload();
           });
@@ -6828,6 +6898,58 @@
 
   /* ---------- 团队中心 ---------- */
 
+  function renderTeamThemeCard(settings, onSaved) {
+    var theme = settings.answer_theme && typeof settings.answer_theme === 'object' ? settings.answer_theme : {};
+    var overrides = settings.answer_theme_overrides && typeof settings.answer_theme_overrides === 'object'
+      ? settings.answer_theme_overrides : {};
+    var inputs = {};
+    var card = el('section', { class: 'card' });
+    card.appendChild(el('div', { class: 'card-head' },
+      el('h3', { text: '团队品牌样式' }),
+      el('span', { class: 'badge badge--advanced', text: '高级' })
+    ));
+    var body = el('div', { class: 'card-body' });
+    body.appendChild(el('p', {
+      class: 'card-subtitle',
+      text: '作为本团队所有答卷的默认样式；留空表示继承平台默认样式，单问卷自定义样式优先于本设置。'
+    }));
+    [
+      { key: 'background_color', label: '背景色', placeholder: '#f5f7fb' },
+      { key: 'font_family', label: '字体', placeholder: 'system-ui, sans-serif' },
+      { key: 'font_size', label: '字体大小', placeholder: '16px' },
+      { key: 'color', label: '字体颜色', placeholder: '#1f2937' },
+      { key: 'letter_spacing', label: '字间距', placeholder: '0' },
+      { key: 'text_align', label: '对齐方式', placeholder: 'left' }
+    ].forEach(function (item) {
+      inputs[item.key] = el('input', {
+        class: 'input', type: 'text',
+        value: overrides[item.key] !== undefined ? overrides[item.key] : '',
+        placeholder: item.placeholder
+      });
+      body.appendChild(el('div', { class: 'field' },
+        el('label', { text: item.label + (overrides[item.key] !== undefined ? '（团队覆盖）' : '（继承平台）') }),
+        inputs[item.key]
+      ));
+    });
+    body.appendChild(el('p', { class: 'field-hint', text: '当前生效值：' + (theme.background_color || '平台默认') + ' / ' + (theme.color || '平台默认') + ' / ' + (theme.font_size || '平台默认') }));
+    body.appendChild(el('button', {
+      class: 'button button--primary', type: 'button', text: '保存团队样式',
+      onclick: function () {
+        var values = {};
+        Object.keys(inputs).forEach(function (key) { values[key] = inputs[key].value.trim(); });
+        return api('/api/v1/team-center/settings', {
+          method: 'PUT',
+          body: { answer_theme: values }
+        }).then(function () {
+          toast('团队品牌样式已保存', 'success');
+          onSaved();
+        });
+      }
+    }));
+    card.appendChild(body);
+    return card;
+  }
+
   function renderTeamCenter(content, serial) {
     var permissions = Array.isArray(state.permissions) ? state.permissions : [];
     if (permissions.indexOf('team:manage') === -1) {
@@ -6850,7 +6972,10 @@
         { key: 'profile', label: '团队资料' },
         { key: 'users', label: '团队成员' }
       ];
-      if (isAdvancedTeam(state.team)) tabs.push({ key: 'ai', label: 'AI 配置' });
+      if (isAdvancedTeam(state.team)) {
+        tabs.push({ key: 'theme', label: '品牌样式' });
+        tabs.push({ key: 'ai', label: 'AI 配置' });
+      }
       tabs.push({ key: 'tokens', label: '注册令牌' });
       tabs.forEach(function (item) {
         tabsHost.appendChild(el('button', {
@@ -6874,11 +6999,12 @@
           host.appendChild(renderProfile(payload.team || {}));
         } else if (activeTab === 'users') {
           host.appendChild(renderUsers(Array.isArray(payload.users) ? payload.users : [], load));
-        } else if (activeTab === 'ai') {
+        } else if (activeTab === 'theme' || activeTab === 'ai') {
           api('/api/v1/team-center/settings').then(function (settings) {
             if (serial !== state.routeSerial) return;
             clear(host);
-            host.appendChild(renderAiConfigCard((settings || {}).ai_config || {}, {
+            if (activeTab === 'theme') host.appendChild(renderTeamThemeCard(settings || {}, load));
+            else host.appendChild(renderAiConfigCard((settings || {}).ai_config || {}, {
               endpoint: '/api/v1/team-center/settings',
               isTeam: true,
               onSaved: load

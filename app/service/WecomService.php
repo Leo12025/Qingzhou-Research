@@ -13,18 +13,12 @@ final class WecomService
 
     public static function isEnabled(int $teamId): bool
     {
-        if ($teamId <= 0) {
-            return false;
-        }
-
-        return (int) Db::table('teams')->where('id', $teamId)->value('wecom_enabled') === 1;
+        return AdvancedService::isEnabled($teamId);
     }
 
     public static function assertEnabled(int $teamId): void
     {
-        if (!self::isEnabled($teamId)) {
-            throw ApiException::of('WECOM_DISABLED', '企业微信功能未启用，请联系平台管理员在租户中心开通', 403);
-        }
+        AdvancedService::assertEnabled($teamId);
     }
 
     public static function callback(int $teamId, array $payload): array
