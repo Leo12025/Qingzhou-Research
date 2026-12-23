@@ -19,6 +19,7 @@
   var MULTI_TYPES = { multiple_choice: 1, list: 1, ranking: 1, percentage: 1 };
   var TEXT_TYPES = { text: 1, textarea: 1, phone: 1, email: 1, url: 1, blank_fill: 1, essay: 1, rich_text: 1 };
   var NUMBER_TYPES = { number: 1, rating: 1, slider: 1, calculation: 1 };
+  var ANSWER_TYPE_LABELS = { survey: '问卷', form: '表单', vote: '投票', query: '查询', exam: '考试' };
 
   var state = {
     link: null,
@@ -1061,9 +1062,8 @@
       el('h1', { text: toText(link.title) || '在线问卷' }),
       renderSafeRich(el('p', { class: 'hero-desc' }), toText(link.description), '感谢您的参与，请按真实情况填写。'),
       el('div', { class: 'hero-meta' },
-        el('span', { text: toText(link.type) || '问卷' }),
-        el('span', { text: (number(link.question_count, visibleQuestions().length)) + ' 道题' }),
-        link.version_no ? el('span', { text: '版本 ' + link.version_no }) : null
+        el('span', { text: ANSWER_TYPE_LABELS[toText(link.type)] || '问卷' }),
+        el('span', { text: (state.hasLogic ? '当前 ' : '共 ') + visibleQuestions().length + ' 道题' })
       )
     );
     return header;
