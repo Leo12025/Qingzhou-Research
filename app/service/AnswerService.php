@@ -252,7 +252,7 @@ final class AnswerService
         $session = self::requireSession($token);
         $surveyId = (int) $session['survey_id'];
         $snapshot = self::snapshot($surveyId, (int) $session['version_id']);
-        [$answers, $hiddenCodes] = self::applyLogic($session, $snapshot, $answers);
+        [$answers, $hiddenCodes, $logic] = self::applyLogic($session, $snapshot, $answers);
         $context = [
             'team_id' => (int) ($session['team_id'] ?? 0),
             'session_id' => (int) $session['id'],
@@ -287,7 +287,12 @@ final class AnswerService
             'updated_at' => date('Y-m-d H:i:s'),
         ]);
 
-        return ['saved' => count($validated)];
+        return [
+            'saved' => count($validated),
+            'visible_question_codes' => $logic['visible_question_codes'],
+            'hidden_question_codes' => $logic['hidden_question_codes'],
+            'hidden_option_codes' => $logic['hidden_option_codes'],
+        ];
     }
 
     public static function submit(string $token, array $answers, string $idempotencyKey, array $context): array

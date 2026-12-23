@@ -30,9 +30,12 @@
     answers: {},
     visibleMap: {},
     hiddenMap: {},
+    hiddenOptionMap: {},
     hasVisibilityMap: false,
+    hasLogic: false,
     submitting: false,
     saveTimer: null,
+    visibilityVersion: 0,
     saveStatus: null,
     progressFill: null,
     progressText: null,
@@ -833,9 +836,12 @@
     renderLoading('正在加载题目…');
     state.visibleMap = {};
     state.hiddenMap = {};
+    state.hiddenOptionMap = {};
     state.hasVisibilityMap = false;
+    state.hasLogic = false;
     return api('/api/s/session/questions').then(function (data) {
       var payload = data || {};
+      state.hasLogic = Array.isArray(payload.logic) && payload.logic.length > 0;
       state.exam = payload.exam && typeof payload.exam === 'object' ? payload.exam : null;
       state.examExpired = false;
       state.cheatCount = isExamSession() ? number(state.exam.cheat_count, 0) : 0;
@@ -889,14 +895,28 @@
   function applyVisibilityPayload(payload) {
     var visible = payload.visible_question_codes;
     var hidden = payload.hidden_question_codes;
-    if (!Array.isArray(visible) && !Array.isArray(hidden)) return;
+    var hiddenOptions = payload.hidden_option_codes;
+    if (!Array.isArray(visible) && !Array.isArray(hidden) && !Array.isArray(hiddenOptions)) return;
     var nextVisible = {};
     var nextHidden = {};
+    var nextHiddenOptions = {};
     if (Array.isArray(visible)) visible.forEach(function (code) { nextVisible[normalizeCode(code)] = true; });
     if (Array.isArray(hidden)) hidden.forEach(function (code) { nextHidden[normalizeCode(code)] = true; });
+    if (Array.isArray(hiddenOptions)) hiddenOptions.forEach(function (key) {
+      var parts = toText(key).split(':');
+      if (parts.length === 2) nextHiddenOptions[normalizeCode(parts[0]) + ':' + normalizeCode(parts[1])] = true;
+    });
     state.visibleMap = nextVisible;
     state.hiddenMap = nextHidden;
+    state.hiddenOptionMap = nextHiddenOptions;
     state.hasVisibilityMap = Array.isArray(visible) || Array.isArray(hidden);
+  }
+
+  function visibleOptions(question) {
+    var code = normalizeCode(question.code);
+    return (question.options || []).filter(function (option) {
+      return !state.hiddenOptionMap[code + ':' + normalizeCode(option.code)];
+    });
   }
 
   function isVisible(question) {
@@ -1375,7 +1395,7 @@
     if (type === 'dropdown') {
       var select = el('select', { class: 'select' });
       select.appendChild(el('option', { value: '', text: '请选择' }));
-      question.options.forEach(function (option) {
+      visibleOptions(question).forEach(function (option) {
         var optionNode = el('option', {
           value: option.code,
           text: (option.label || option.code) + optionQuotaLabel(option),
@@ -1399,7 +1419,7 @@
         if (!otherRow) return;
         otherRow.style.display = selectedCode && isOtherOption(question, selectedCode) ? '' : 'none';
       };
-      question.options.forEach(function (option) {
+      visibleOptions(question).forEach(function (option) {
         var full = isOptionFull(option);
         var input = el('input', { type: 'radio', name: 'q_' + code, value: option.code, disabled: full });
         input.addEventListener('change', function () {
@@ -1435,7 +1455,7 @@
           list.appendChild(otherRow);
         }
       });
-      if (!question.options.length) list.appendChild(el('div', { class: 'inline-error', text: '该题暂无可选项' }));
+      if (!visibleOptions(question).length) list.appendChild(el('div', { class: 'inline-error', text: '该题暂无可选项' }));
       host.appendChild(list);
       return;
     }
@@ -1469,7 +1489,8 @@
         return true;
       };
       var rankingOtherField = null;
-      question.options.forEach(function (option, index) {
+      var rankingOptions = visibleOptions(question);
+      rankingOptions.forEach(function (option, index) {
         var row = el('div', { class: 'ranking-row', draggable: 'true', 'data-option-code': option.code });
         var upButton = el('button', {
           class: 'ranking-move', type: 'button', title: '上移', 'aria-label': '上移', text: '↑',
@@ -1477,7 +1498,7 @@
         });
         var downButton = el('button', {
           class: 'ranking-move', type: 'button', title: '下移', 'aria-label': '下移', text: '↓',
-          'data-role': 'ranking-down', disabled: index === question.options.length - 1
+          'data-role': 'ranking-down', disabled: index === rankingOptions.length - 1
         });
         upButton.addEventListener('click', function () {
           if (moveRankingRow(row, row.previousElementSibling)) submitRanking();
@@ -1522,7 +1543,7 @@
         }
       });
       if (rankingOtherField) rankingList.appendChild(el('div', { class: 'ranking-other' }, rankingOtherField));
-      if (!question.options.length) rankingList.appendChild(el('div', { class: 'inline-error', text: '该题暂无可选项' }));
+      if (!rankingOptions.length) rankingList.appendChild(el('div', { class: 'inline-error', text: '该题暂无可选项' }));
       host.appendChild(rankingList);
       return;
     }
@@ -1538,13 +1559,13 @@
       };
       var submitMulti = function () {
         var selected = collectChecked(multiList);
-        var labels = question.options.filter(function (item) { return selected.indexOf(item.code) !== -1; })
+        var labels = visibleOptions(question).filter(function (item) { return selected.indexOf(item.code) !== -1; })
           .map(function (item) { return item.label || item.code; });
         var otherField = multiOtherRow ? multiOtherRow.querySelector('[data-role="other-text"]') : null;
         handleChange(question, selected, labels.join('、'), otherField ? otherField.value : '');
         syncMultiOtherRow();
       };
-      question.options.forEach(function (option) {
+      visibleOptions(question).forEach(function (option) {
         var full = isOptionFull(option);
         var input = el('input', { type: 'checkbox', value: option.code, disabled: full });
         input.addEventListener('change', submitMulti);
@@ -1571,7 +1592,7 @@
           multiList.appendChild(multiOtherRow);
         }
       });
-      if (!question.options.length) multiList.appendChild(el('div', { class: 'inline-error', text: '该题暂无可选项' }));
+      if (!visibleOptions(question).length) multiList.appendChild(el('div', { class: 'inline-error', text: '该题暂无可选项' }));
       host.appendChild(multiList);
       return;
     }
@@ -1906,22 +1927,28 @@
     if (!state.sessionToken) return;
     if (state.saveStatus) state.saveStatus.textContent = '正在等待自动保存…';
     window.clearTimeout(state.saveTimer);
-    state.saveTimer = window.setTimeout(saveDraft, 700);
+    state.saveTimer = window.setTimeout(saveDraft, state.hasLogic ? 120 : 700);
   }
 
   function saveDraft() {
     if (!state.sessionToken || state.submitting) return;
     var answers = answerArray();
+    var version = ++state.visibilityVersion;
     api('/api/s/session/answers', {
       method: 'PUT',
       body: { answers: answers }
     }).then(function (data) {
+      if (version !== state.visibilityVersion) return;
       if (state.saveStatus) state.saveStatus.textContent = '草稿已自动保存';
-      if (data && (data.visible_question_codes || data.hidden_question_codes)) {
-        var before = JSON.stringify([state.visibleMap, state.hiddenMap]);
+      if (data && (data.visible_question_codes || data.hidden_question_codes || data.hidden_option_codes)) {
+        var before = JSON.stringify([state.visibleMap, state.hiddenMap, state.hiddenOptionMap]);
         applyVisibilityPayload(data);
-        var after = JSON.stringify([state.visibleMap, state.hiddenMap]);
-        if (before !== after) renderForm();
+        var after = JSON.stringify([state.visibleMap, state.hiddenMap, state.hiddenOptionMap]);
+        if (before !== after) {
+          var scrollY = window.scrollY;
+          renderForm();
+          window.scrollTo(0, scrollY);
+        }
       }
     }).catch(function (error) {
       if (state.saveStatus) state.saveStatus.textContent = '自动保存失败，将继续重试';
@@ -1941,6 +1968,7 @@
       persistLocal();
       applyAnswersToDom();
       updateProgress();
+      if (state.hasLogic && Object.keys(state.answers).length) saveDraft();
     }).catch(function () {
       state.answers = merged;
       applyAnswersToDom();
