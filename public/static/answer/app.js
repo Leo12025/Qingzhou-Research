@@ -318,6 +318,10 @@
     }
     if (opts.idempotencyKey) headers['Idempotency-Key'] = opts.idempotencyKey;
     if (shareHash) headers['X-Share-Hash'] = shareHash;
+    if (state.sessionToken && state.sessionToken !== 'cookie') headers['X-Answer-Session'] = state.sessionToken;
+    if (method === 'GET') {
+      path += (path.indexOf('?') === -1 ? '?' : '&') + '_t=' + Date.now().toString(36);
+    }
 
     return fetch(path, { method: method, headers: headers, body: body, credentials: 'same-origin' })
       .then(function (response) {
@@ -345,6 +349,9 @@
       xhr.withCredentials = true;
       xhr.setRequestHeader('Accept', 'application/json');
       if (shareHash) xhr.setRequestHeader('X-Share-Hash', shareHash);
+      if (state.sessionToken && state.sessionToken !== 'cookie') {
+        xhr.setRequestHeader('X-Answer-Session', state.sessionToken);
+      }
       if (xhr.upload && typeof xhr.upload.addEventListener === 'function') {
         xhr.upload.addEventListener('progress', function (event) {
           if (typeof onProgress !== 'function' || !event.lengthComputable || !event.total) return;
@@ -467,6 +474,12 @@
     ));
   }
 
+  function hardReload() {
+    var current = new URL(window.location.href);
+    current.searchParams.set('_r', String(Date.now()));
+    window.location.replace(current.pathname + current.search + current.hash);
+  }
+
   function renderBlock(title, message, retryLabel, onRetry) {
     clear(app);
     var host = el('div', { class: 'block-state' },
@@ -485,7 +498,7 @@
     var target = toText(link && link.new_share_url);
     var message = toText(link && link.message) || '问卷已更新，请使用新链接继续填写';
     if (!target) {
-      renderBlock('问卷已更新', message, '重新加载', function () { window.location.reload(); });
+      renderBlock('问卷已更新', message, '重新加载', hardReload);
       return;
     }
     var redirected = false;
@@ -639,7 +652,7 @@
         return startSession();
       });
     }).catch(function (error) {
-      renderBlock('无法打开问卷', errorMessage(error), '重新加载', function () { window.location.reload(); });
+      renderBlock('无法打开问卷', errorMessage(error), '重新加载', hardReload);
       toast(errorMessage(error), 'error');
     });
   }
@@ -805,8 +818,8 @@
     return api('/api/s/links/' + encodeURIComponent(shareHash) + '/sessions', {
       method: 'POST',
       body: body
-    }).then(function () {
-      state.sessionToken = 'cookie';
+    }).then(function (data) {
+      state.sessionToken = safeToken(data && data.session_token) || 'cookie';
       return loadQuestions();
     }).then(function () {
       return true;

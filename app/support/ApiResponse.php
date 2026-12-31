@@ -61,9 +61,15 @@ final class ApiResponse
     private static function json(array $payload, int $status, string $traceId): Response
     {
         $response = Response::create($payload, 'json', $status);
+        $headers = [
+            'Cache-Control' => 'no-store, no-cache, must-revalidate, private',
+            'Pragma' => 'no-cache',
+            'Expires' => '0',
+        ];
         if ($traceId !== '') {
-            $response->header(['X-Trace-Id' => $traceId]);
+            $headers['X-Trace-Id'] = $traceId;
         }
+        $response->header($headers);
 
         return $response;
     }

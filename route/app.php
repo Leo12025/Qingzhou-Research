@@ -32,7 +32,7 @@ $renderStaticPage = static function (string $relativePath): Response {
     $html = str_replace('__ASSET_VERSION__', implode('-', $versionParts), $html);
 
     return Response::create($html, 'html', 200)->header([
-        'Cache-Control' => 'no-cache',
+        'Cache-Control' => 'no-store, no-cache, must-revalidate',
     ]);
 };
 

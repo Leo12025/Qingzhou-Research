@@ -1,6 +1,7 @@
 <?php
 namespace app;
 
+use app\controller\ApiController;
 use app\exception\ApiException;
 use app\support\ApiResponse;
 use think\db\exception\DataNotFoundException;
@@ -73,6 +74,10 @@ class ExceptionHandle extends Handle
         }
 
         if ($e instanceof ApiException) {
+            if ($e->errorCode === 'SESSION_EXPIRED') {
+                ApiController::forgetAnswerSession($request, trim((string) $request->header('X-Share-Hash', '')));
+            }
+
             return ApiResponse::error(
                 $e->errorCode,
                 $e->getMessage(),

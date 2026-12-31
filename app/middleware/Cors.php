@@ -22,7 +22,7 @@ class Cors
 
         if ($response instanceof Response) {
             $headers = [
-                'Vary' => 'Origin',
+                'Vary' => 'Origin, Cookie, X-Share-Hash, X-Answer-Session',
             ];
             if ($allowed && $origin !== '') {
                 $headers['Access-Control-Allow-Origin'] = $origin;
@@ -32,7 +32,7 @@ class Cors
             if ($isPreflight) {
                 $headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, PATCH, DELETE, OPTIONS';
                 $headers['Access-Control-Allow-Headers'] =
-                    'Authorization,Content-Type,Idempotency-Key,X-Trace-Id,X-Team-Id,X-Device-Fingerprint,Origin';
+                    'Authorization,Content-Type,Idempotency-Key,X-Trace-Id,X-Team-Id,X-Device-Fingerprint,X-Share-Hash,X-Answer-Session,Origin';
                 $headers['Access-Control-Max-Age'] = '86400';
             }
             $response->header($headers);

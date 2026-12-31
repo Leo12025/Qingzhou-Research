@@ -7,6 +7,7 @@ namespace app\controller;
 use app\BaseController;
 use app\support\ApiResponse;
 use think\facade\Cookie;
+use think\Request;
 use think\Response;
 
 abstract class ApiController extends BaseController
@@ -39,14 +40,7 @@ abstract class ApiController extends BaseController
             return;
         }
 
-        $raw = (string) $this->request->cookie(self::ANSWER_SESSION_COOKIE, '');
-        $sessions = json_decode($raw, true);
-        if (!is_array($sessions)) {
-            $sessions = json_decode(rawurldecode($raw), true);
-        }
-        if (!is_array($sessions)) {
-            $sessions = [];
-        }
+        $sessions = self::decodeAnswerSessions((string) $this->request->cookie(self::ANSWER_SESSION_COOKIE, ''));
         $sessions[$hash] = $token;
         if (count($sessions) > 20) {
             $sessions = array_slice($sessions, -20, null, true);
@@ -61,18 +55,41 @@ abstract class ApiController extends BaseController
         ]);
     }
 
+    public static function forgetAnswerSession(Request $request, string $hash): void
+    {
+        if ($hash === '' || headers_sent()) {
+            return;
+        }
+
+        $sessions = self::decodeAnswerSessions((string) $request->cookie(self::ANSWER_SESSION_COOKIE, ''));
+        unset($sessions[$hash]);
+
+        setcookie(
+            self::ANSWER_SESSION_COOKIE,
+            $sessions === [] ? '' : (string) json_encode($sessions, JSON_UNESCAPED_SLASHES),
+            [
+                'expires' => $sessions === [] ? time() - 3600 : time() + 7 * 86400,
+                'path' => '/',
+                'httponly' => true,
+                'samesite' => 'Lax',
+                'secure' => $request->isSsl(),
+            ]
+        );
+    }
+
     protected function answerSessionToken(string $routeToken = ''): string
     {
         if ($routeToken !== '') {
             return $routeToken;
         }
 
-        $raw = (string) $this->request->cookie(self::ANSWER_SESSION_COOKIE, '');
-        $sessions = json_decode($raw, true);
-        if (!is_array($sessions)) {
-            $sessions = json_decode(rawurldecode($raw), true);
+        $headerToken = trim((string) $this->request->header('X-Answer-Session', ''));
+        if (preg_match('/^[A-Za-z0-9_-]{8,128}$/', $headerToken) === 1) {
+            return $headerToken;
         }
-        if (!is_array($sessions)) {
+
+        $sessions = self::decodeAnswerSessions((string) $this->request->cookie(self::ANSWER_SESSION_COOKIE, ''));
+        if ($sessions === []) {
             return '';
         }
 
@@ -85,6 +102,19 @@ abstract class ApiController extends BaseController
         }
 
         return '';
+    }
+
+    private static function decodeAnswerSessions(string $raw): array
+    {
+        if ($raw === '') {
+            return [];
+        }
+        $sessions = json_decode($raw, true);
+        if (!is_array($sessions)) {
+            $sessions = json_decode(rawurldecode($raw), true);
+        }
+
+        return is_array($sessions) ? $sessions : [];
     }
 
     protected function traceId(): string
