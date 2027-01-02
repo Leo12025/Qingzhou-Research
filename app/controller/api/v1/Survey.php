@@ -75,6 +75,11 @@ class Survey extends ApiController
         return $this->success(SurveyService::publish($id, $this->userId(), $this->teamId()));
     }
 
+    public function publishPreview(int $id): Response
+    {
+        return $this->success(SurveyService::publishPreview($id, $this->userId(), $this->teamId()));
+    }
+
     public function requestApproval(int $id): Response
     {
         return $this->success(SurveyService::requestApproval($id, $this->userId(), $this->teamId()));

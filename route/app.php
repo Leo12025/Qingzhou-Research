@@ -185,6 +185,7 @@ Route::group('api/v1', function () {
     Route::get('surveys/:id/channels', 'api.v1.Survey/channels');
     Route::post('surveys/:id/channels', 'api.v1.Survey/createChannel');
     Route::put('surveys/:id/draft', 'api.v1.Survey/saveDraft');
+    Route::get('surveys/:id/publish-preview', 'api.v1.Survey/publishPreview');
     Route::post('surveys/:id/publish', 'api.v1.Survey/publish');
     Route::post('surveys/:id/approval', 'api.v1.Survey/requestApproval');
     Route::post('surveys/:id/pause', 'api.v1.Survey/pause');

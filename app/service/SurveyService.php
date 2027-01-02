@@ -10,6 +10,14 @@ use Throwable;
 
 final class SurveyService
 {
+    /** 实时生效或仅影响展示的设置，不触发短链轮换 */
+    private const NON_SUBSTANTIVE_SETTINGS = [
+        'start_at', 'end_at', 'access_type', 'access_password', 'captcha_enabled',
+        'max_responses', 'per_ip_limit', 'per_device_limit', 'per_user_limit',
+        'show_progress', 'allow_save_draft', 'collect_ip', 'allow_full_export',
+        'success_text', 'redirect_url', 'theme',
+    ];
+
     private static function now(): string
     {
         return date('Y-m-d H:i:s');
@@ -392,24 +400,124 @@ final class SurveyService
             ExamService::syncPaper($surveyId, (int) $survey['team_id'], $draft);
         }
 
-        $newShareHash = self::generateShareHash();
-        Db::table('survey_share_hashes')->where('survey_id', $surveyId)->update(['is_current' => 0]);
-        Db::table('survey_share_hashes')->insert([
-            'survey_id' => $surveyId,
-            'share_hash' => $newShareHash,
-            'version_id' => $versionId,
-            'is_current' => 1,
-            'created_at' => $now,
-        ]);
+        $shouldRotateHash = self::shouldRotateShareHash($surveyId, (int) ($survey['current_version_id'] ?? 0), $draft);
 
-        Db::table('surveys')->where('id', $surveyId)->update([
+        $surveyUpdate = [
             'status' => 'collecting',
-            'share_hash' => $newShareHash,
             'current_version_id' => $versionId,
             'published_at' => $now,
             'closed_at' => null,
             'updated_at' => $now,
-        ]);
+        ];
+
+        if ($shouldRotateHash) {
+            $newShareHash = self::generateShareHash();
+            $surveyUpdate['share_hash'] = $newShareHash;
+            Db::table('survey_share_hashes')->where('survey_id', $surveyId)->update(['is_current' => 0]);
+            Db::table('survey_share_hashes')->insert([
+                'survey_id' => $surveyId,
+                'share_hash' => $newShareHash,
+                'version_id' => $versionId,
+                'is_current' => 1,
+                'created_at' => $now,
+            ]);
+        } else {
+            $currentHashRow = Db::table('survey_share_hashes')
+                ->where('survey_id', $surveyId)
+                ->where('is_current', 1)
+                ->find();
+            if ($currentHashRow !== null) {
+                Db::table('survey_share_hashes')
+                    ->where('id', (int) $currentHashRow['id'])
+                    ->update(['version_id' => $versionId]);
+            } else {
+                $current = Db::table('surveys')->where('id', $surveyId)->field('share_hash')->find();
+                $shareHash = (string) ($current['share_hash'] ?? '');
+                if ($shareHash === '') {
+                    $shareHash = self::generateShareHash();
+                    $surveyUpdate['share_hash'] = $shareHash;
+                }
+                Db::table('survey_share_hashes')->insert([
+                    'survey_id' => $surveyId,
+                    'share_hash' => $shareHash,
+                    'version_id' => $versionId,
+                    'is_current' => 1,
+                    'created_at' => $now,
+                ]);
+            }
+        }
+
+        Db::table('surveys')->where('id', $surveyId)->update($surveyUpdate);
+    }
+
+    public static function publishPreview(int $surveyId, int $userId, int $teamId): array
+    {
+        $survey = self::findSurvey($surveyId, $userId, $teamId);
+        $draft = self::decode($survey['draft_json'] ?? null);
+
+        return [
+            'share_link_will_change' => self::shouldRotateShareHash(
+                $surveyId,
+                (int) ($survey['current_version_id'] ?? 0),
+                $draft
+            ),
+        ];
+    }
+
+    private static function shouldRotateShareHash(int $surveyId, int $versionId, array $draft): bool
+    {
+        $previousSnapshot = self::lastPublishedSnapshot($surveyId, $versionId);
+
+        return $previousSnapshot !== []
+            && self::canonicalSnapshot($draft) !== self::canonicalSnapshot($previousSnapshot);
+    }
+
+    private static function lastPublishedSnapshot(int $surveyId, int $versionId): array
+    {
+        $row = null;
+        if ($versionId > 0) {
+            $row = Db::table('survey_versions')
+                ->where('id', $versionId)
+                ->where('survey_id', $surveyId)
+                ->where('is_published', 1)
+                ->find();
+        }
+        if ($row === null) {
+            $row = Db::table('survey_versions')
+                ->where('survey_id', $surveyId)
+                ->where('is_published', 1)
+                ->order('version_no', 'desc')
+                ->find();
+        }
+
+        return $row === null ? [] : self::decode($row['snapshot_json'] ?? null);
+    }
+
+    private static function canonicalSnapshot(array $snapshot): array
+    {
+        unset($snapshot['version_no'], $snapshot['survey_id'], $snapshot['published_at']);
+        if (isset($snapshot['settings']) && is_array($snapshot['settings'])) {
+            foreach (self::NON_SUBSTANTIVE_SETTINGS as $key) {
+                unset($snapshot['settings'][$key]);
+            }
+            if ($snapshot['settings'] === []) {
+                unset($snapshot['settings']);
+            }
+        }
+
+        return self::canonicalArray($snapshot);
+    }
+
+    private static function canonicalArray(array $data): array
+    {
+        ksort($data);
+        foreach ($data as $key => $value) {
+            if (is_array($value)) {
+                $data[$key] = self::canonicalArray($value);
+            }
+        }
+
+        return $data;
     }
 
     public static function snapshotForSurvey(int $surveyId, ?int $versionId = null): array

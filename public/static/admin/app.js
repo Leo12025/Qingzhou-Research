@@ -901,6 +901,19 @@
     });
   }
 
+  function confirmPublishIfLinkChanges(id, onConfirm) {
+    return api('/api/v1/surveys/' + id + '/publish-preview').then(function (result) {
+      if (result && result.share_link_will_change) {
+        confirmModal('发布将更换短链', '本次发布会生成新的问卷短链，已发出的旧链接、二维码与渠道链接将失效并提示跳转。确定继续发布吗？', onConfirm);
+        return false;
+      }
+      return onConfirm();
+    }, function (error) {
+      showError(error);
+      return onConfirm();
+    });
+  }
+
   function formatDate(value) {
     if (!value) return '—';
     var date = new Date(String(value).replace(/-/g, '/'));
@@ -1770,6 +1783,8 @@
       button.addEventListener('click', function () {
         if (action === 'close' || action === 'pause') {
           confirmModal(label + '问卷', '确定要' + label + '这份问卷吗？', function () { return runStateAction(id, action, label); });
+        } else if (action === 'publish') {
+          confirmPublishIfLinkChanges(id, function () { return runStateAction(id, action, label); });
         } else {
           runStateAction(id, action, label);
         }
@@ -2076,7 +2091,9 @@
         if (editor.serial !== state.routeSerial || !result.valid) return false;
         return flushSave({ skipLogicValidation: true }).then(function (ok) {
           if (editor.serial !== state.routeSerial || !ok) return false;
-          return runSurveyAction('publish', publishLabel).then(function () { navigate('#/surveys'); });
+          return confirmPublishIfLinkChanges(editor.id, function () {
+            return runSurveyAction('publish', publishLabel).then(function () { navigate('#/surveys'); });
+          });
         });
       }).catch(function (error) { showError(error); });
     });
